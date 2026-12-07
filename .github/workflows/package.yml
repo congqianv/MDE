@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Check Swift Version
         run: swift --version
@@ -65,6 +67,15 @@ jobs:
             dist/MDE-macOS.zip
           if-no-files-found: error
 
+      - name: Generate Chinese Release Notes
+        if: github.event_name != 'pull_request'
+        run: |
+          python3 scripts/generate-release-notes.py \
+            --tag "${{ steps.ver.outputs.tag }}" \
+            --repo "${{ github.repository }}" \
+            --output dist/release_notes.md
+          cat dist/release_notes.md
+
       - name: Publish GitHub Release
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
@@ -72,7 +83,8 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: MDE ${{ steps.ver.outputs.tag }}
           target_commitish: ${{ github.sha }}
+          body_path: dist/release_notes.md
           files: |
             dist/MDE.dmg
             dist/MDE-macOS.zip
-          generate_release_notes: true
+          generate_release_notes: false
