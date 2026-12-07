@@ -80,6 +80,22 @@ struct RootContentView: View {
             Spacer()
 
             HStack(spacing: 6) {
+                // Quick New Document button (⌘N)
+                Button {
+                    store.newDocument()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(primaryFg)
+                        .frame(width: 26, height: 25)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(controlGroupBg)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("新建文档 (⌘N)")
+
                 // Mode Pill: 阅读 | 编辑 | 分栏
                 HStack(spacing: 2) {
                     ForEach(EditorMode.allCases, id: \.self) { item in

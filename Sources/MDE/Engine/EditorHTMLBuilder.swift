@@ -94,11 +94,11 @@ public enum EditorHTMLBuilder {
     display: none !important;
   }
 
-  /* Centered Zen Typography for Pure Read & WYSIWYG */
+  /* Centered Zen Typography for Pure Read & Typora-style Live WYSIWYG */
   .md-prose {
     max-width: 720px;
     margin: 0 auto;
-    padding: 20px 42px 88px 42px;
+    padding: 20px 42px 96px 42px;
     word-wrap: break-word;
   }
 
@@ -108,10 +108,12 @@ public enum EditorHTMLBuilder {
     cursor: text;
   }
 
-  #wysiwyg-editor:empty::before {
-    content: "开始输入 Markdown 内容…";
+  #wysiwyg-editor[data-empty="true"] > p:first-child::before {
+    content: "输入 Markdown 即时渲染（如 # 标题、**粗体**、- 列表、```代码块）…";
     color: var(--subtle);
     pointer-events: none;
+    float: left;
+    height: 0;
   }
 
   /* Headings */
@@ -143,7 +145,8 @@ public enum EditorHTMLBuilder {
   .md-prose h6 { font-size: 0.9em; color: var(--muted); }
 
   .md-prose p {
-    margin: 0.75em 0;
+    margin: 0.72em 0;
+    min-height: 1.74em;
   }
 
   .md-prose a {
@@ -160,7 +163,7 @@ public enum EditorHTMLBuilder {
 
   .md-prose blockquote {
     margin: 1em 0;
-    padding: 0.25em 1em;
+    padding: 0.2em 1em;
     color: var(--muted);
     border-left: 3px solid var(--quote-border);
   }
@@ -187,6 +190,11 @@ public enum EditorHTMLBuilder {
     transform: translateY(1.5px);
     margin: 0;
     cursor: pointer;
+  }
+  .md-prose li.task-list-item > span {
+    flex: 1;
+    min-width: 1px;
+    outline: none;
   }
   #read-scroll li.task-list-item input[type="checkbox"] {
     pointer-events: none;
@@ -219,6 +227,8 @@ public enum EditorHTMLBuilder {
     color: var(--fg);
     white-space: pre;
     display: block;
+    min-height: 1.55em;
+    outline: none;
   }
   .md-prose pre[data-lang]:not([data-lang=""])::after {
     content: attr(data-lang);
@@ -229,6 +239,18 @@ public enum EditorHTMLBuilder {
     font-size: 11px;
     color: var(--subtle);
     text-transform: lowercase;
+    pointer-events: none;
+  }
+  #wysiwyg-editor pre:focus-within {
+    border-color: var(--accent);
+  }
+  #wysiwyg-editor pre:focus-within::before {
+    content: "⌘↵ 跳出代码块";
+    position: absolute;
+    bottom: 5px;
+    right: 10px;
+    font-size: 10.5px;
+    color: var(--subtle);
     pointer-events: none;
   }
 
@@ -253,6 +275,7 @@ public enum EditorHTMLBuilder {
     border: 1px solid var(--border);
     padding: 8px 12px;
     text-align: left;
+    min-width: 48px;
   }
   .md-prose th {
     background: var(--code-bg);
@@ -305,12 +328,12 @@ public enum EditorHTMLBuilder {
 </style>
 </head>
 <body>
-  <!-- 1. Pure Read View (Default) -->
+  <!-- 1. Pure Read View (Default when opening existing files) -->
   <div id="read-scroll" class="pane-scroll">
     <article id="read-article" class="md-prose"></article>
   </div>
 
-  <!-- 2. Minimalist WYSIWYG Edit View -->
+  <!-- 2. Typora-style Instant Live Preview WYSIWYG Editor -->
   <div id="wysiwyg-scroll" class="pane-scroll hidden">
     <article id="wysiwyg-editor" class="md-prose" contenteditable="true" spellcheck="false"></article>
   </div>
@@ -327,10 +350,15 @@ public enum EditorHTMLBuilder {
 
 <script>
 (function() {
+  try {
+    document.execCommand("defaultParagraphSeparator", false, "p");
+  } catch (_) {}
+
   let currentMarkdown = "";
   let currentMode = "\#(initialMode.rawValue)";
   let baseDirHref = "";
   let isApplyingExternal = false;
+  let imeComposing = false;
   let wysiwygDebounce = null;
 
   const readScroll = document.getElementById("read-scroll");
@@ -369,7 +397,6 @@ public enum EditorHTMLBuilder {
   function highlightCode(raw, lang) {
     let html = escapeHTML(raw);
     if (!lang) return html;
-    // Lightweight single-pass tokenizer to avoid nested span corruption
     const tokenRegex = /(\/\/[^\n]*|#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(func|let|var|struct|class|enum|import|return|if|else|for|while|switch|case|guard|public|private|async|await|try|catch|const|function|export|default|from|def|None|True|False|true|false|null)\b|\b(\d+(?:\.\d+)?)\b/g;
     return html.replace(tokenRegex, function(match, cmt, str, kw, num) {
       if (cmt) return '<span class="tok-cmt">' + cmt + '</span>';
@@ -380,7 +407,7 @@ public enum EditorHTMLBuilder {
     });
   }
 
-  // Inline GFM Parser (protects inline code spans first)
+  // Inline GFM Parser
   function parseInline(text) {
     const codeSlots = [];
     let working = escapeHTML(text);
@@ -391,22 +418,19 @@ public enum EditorHTMLBuilder {
       return "\u0000CODE" + idx + "\u0000";
     });
 
-    // Images ![alt](url)
     working = working.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, function(_, alt, rawSrc) {
       const resolved = resolveUrl(rawSrc);
       return '<img src="' + resolved + '" data-raw-src="' + rawSrc + '" alt="' + alt + '" />';
     });
 
-    // Links [text](url)
     working = working.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function(_, label, href) {
       return '<a href="' + href + '" data-raw-href="' + href + '">' + label + '</a>';
     });
 
-    // Bold + Italic, Bold, Italic, Strikethrough
     working = working.replace(/\*\*\*([^*]+)\*\*\*/g, "<strong><em>$1</em></strong>");
     working = working.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     working = working.replace(/__([^_]+)__/g, "<strong>$1</strong>");
-    working = working.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+    working = working.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
     working = working.replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,!?:;]|$)/g, "$1<em>$2</em>");
     working = working.replace(/~~([^~]+)~~/g, "<del>$1</del>");
 
@@ -458,14 +482,14 @@ public enum EditorHTMLBuilder {
           codeLines.push(lines[i]);
           i++;
         }
-        if (i < lines.length) i++; // skip closing fence
+        if (i < lines.length) i++;
         const rawCode = codeLines.join("\n");
-        const renderedCode = withSyntaxHighlight ? highlightCode(rawCode, lang) : escapeHTML(rawCode);
+        const renderedCode = withSyntaxHighlight ? highlightCode(rawCode, lang) : escapeHTML(rawCode || "\n");
         out.push('<pre data-lang="' + escapeHTML(lang) + '"><code>' + renderedCode + '</code></pre>');
         continue;
       }
 
-      // 2. ATX Heading (# .. ######)
+      // 2. ATX Heading
       const hMatch = trimmed.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
       if (hMatch) {
         const level = hMatch[1].length;
@@ -519,7 +543,7 @@ public enum EditorHTMLBuilder {
           qLines.push(lines[i].trim().replace(/^>\s?/, ""));
           i++;
         }
-        out.push("<blockquote>" + parseMarkdown(qLines.join("\n"), withSyntaxHighlight) + "</blockquote>");
+        out.push("<blockquote>" + (parseMarkdown(qLines.join("\n"), withSyntaxHighlight) || "<p><br></p>") + "</blockquote>");
         continue;
       }
 
@@ -580,7 +604,7 @@ public enum EditorHTMLBuilder {
   // Serializer: WYSIWYG DOM -> Clean GFM Markdown
   function serializeInline(node) {
     if (node.nodeType === Node.TEXT_NODE) {
-      return node.nodeValue.replace(/\u00A0/g, " ");
+      return node.nodeValue.replace(/\u00A0/g, " ").replace(/\u200B/g, "");
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return "";
     const tag = node.tagName.toUpperCase();
@@ -588,7 +612,7 @@ public enum EditorHTMLBuilder {
     if (tag === "INPUT") return "";
 
     if (tag === "CODE") {
-      return "`" + node.textContent + "`";
+      return "`" + node.textContent.replace(/\u200B/g, "") + "`";
     }
     if (tag === "IMG") {
       const alt = node.getAttribute("alt") || "";
@@ -619,7 +643,7 @@ public enum EditorHTMLBuilder {
 
   function serializeBlockNode(node) {
     if (node.nodeType === Node.TEXT_NODE) {
-      const t = node.nodeValue.replace(/\u00A0/g, " ").trim();
+      const t = node.nodeValue.replace(/\u00A0/g, " ").replace(/\u200B/g, "").trim();
       return t ? t : null;
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return null;
@@ -639,7 +663,7 @@ public enum EditorHTMLBuilder {
     if (tag === "PRE") {
       const lang = node.getAttribute("data-lang") || "";
       const codeEl = node.querySelector("code") || node;
-      const raw = codeEl.innerText.replace(/\r\n/g, "\n").replace(/\n$/, "");
+      const raw = codeEl.innerText.replace(/\r\n/g, "\n").replace(/\u200B/g, "").replace(/\n$/, "");
       return "```" + lang + "\n" + raw + "\n```";
     }
 
@@ -706,7 +730,6 @@ public enum EditorHTMLBuilder {
     }
 
     if (tag === "P" || tag === "DIV") {
-      // If browser wrapped nested block elements inside a DIV, recurse
       const hasBlockChild = Array.from(node.children).some(c =>
         /^(P|DIV|H[1-6]|UL|OL|PRE|BLOCKQUOTE|TABLE|HR)$/.test(c.tagName)
       );
@@ -732,9 +755,52 @@ public enum EditorHTMLBuilder {
     return blocks.join("\n\n");
   }
 
+  // Ensure empty WYSIWYG editor always contains a real <p><br></p> block on line 1
+  // so Typora-style live Markdown triggers work immediately in brand-new documents!
+  function ensureWysiwygRootBlock() {
+    if (!wysiwygEditor.firstChild) {
+      const p = document.createElement("p");
+      p.innerHTML = "<br>";
+      wysiwygEditor.appendChild(p);
+    } else if (
+      wysiwygEditor.childNodes.length === 1 &&
+      wysiwygEditor.firstChild.nodeType === Node.TEXT_NODE
+    ) {
+      const txt = wysiwygEditor.firstChild.nodeValue;
+      const p = document.createElement("p");
+      p.textContent = txt;
+      wysiwygEditor.innerHTML = "";
+      wysiwygEditor.appendChild(p);
+      placeCaretAtEnd(p);
+    }
+    // Always keep an accessible trailing paragraph after terminal <pre> or <table>
+    const last = wysiwygEditor.lastElementChild;
+    if (last && (last.tagName === "PRE" || last.tagName === "TABLE" || last.tagName === "HR")) {
+      const tail = document.createElement("p");
+      tail.innerHTML = "<br>";
+      wysiwygEditor.appendChild(tail);
+    }
+    updateEmptyPlaceholderState();
+  }
+
+  function updateEmptyPlaceholderState() {
+    const isEmpty = !currentMarkdown || currentMarkdown.trim().length === 0;
+    if (isEmpty && wysiwygEditor.children.length <= 1 && wysiwygEditor.textContent.replace(/\u200B/g, "").trim() === "") {
+      wysiwygEditor.setAttribute("data-empty", "true");
+    } else {
+      wysiwygEditor.removeAttribute("data-empty");
+    }
+  }
+
+  function renderWysiwygFromMarkdown() {
+    const parsed = parseMarkdown(currentMarkdown, false);
+    wysiwygEditor.innerHTML = parsed || "<p><br></p>";
+    ensureWysiwygRootBlock();
+  }
+
   function renderAllViewsFromMarkdown() {
     readArticle.innerHTML = parseMarkdown(currentMarkdown, true);
-    wysiwygEditor.innerHTML = parseMarkdown(currentMarkdown, false);
+    renderWysiwygFromMarkdown();
     sourceTextarea.value = currentMarkdown;
     splitPreview.innerHTML = parseMarkdown(currentMarkdown, true);
   }
@@ -747,7 +813,7 @@ public enum EditorHTMLBuilder {
     if (currentMode === "read") {
       readArticle.innerHTML = parseMarkdown(currentMarkdown, true);
     } else if (currentMode === "wysiwyg") {
-      wysiwygEditor.innerHTML = parseMarkdown(currentMarkdown, false);
+      renderWysiwygFromMarkdown();
     } else if (currentMode === "split") {
       if (sourceTextarea.value !== currentMarkdown) {
         sourceTextarea.value = currentMarkdown;
@@ -756,110 +822,13 @@ public enum EditorHTMLBuilder {
     }
   }
 
-  // Live Markdown block triggers inside WYSIWYG (# + space, > + space, - + space, ``` + enter)
-  function tryApplyWysiwygPrefixShortcut(e) {
+  function placeCaret(node, offset) {
+    const range = document.createRange();
     const sel = window.getSelection();
-    if (!sel || !sel.isCollapsed || !sel.anchorNode) return false;
-    const anchor = sel.anchorNode;
-    if (anchor.nodeType !== Node.TEXT_NODE) return false;
-
-    const block = anchor.parentElement ? anchor.parentElement.closest("p, div") : null;
-    if (!block || !wysiwygEditor.contains(block)) return false;
-
-    const textBefore = anchor.nodeValue.slice(0, sel.anchorOffset);
-    const restText = anchor.nodeValue.slice(sel.anchorOffset);
-
-    if (e.key === " ") {
-      const hMatch = textBefore.match(/^(#{1,6})$/);
-      if (hMatch) {
-        e.preventDefault();
-        const h = document.createElement("h" + hMatch[1].length);
-        h.textContent = restText || "";
-        block.replaceWith(h);
-        placeCaretAtStart(h);
-        scheduleWysiwygSync();
-        return true;
-      }
-      if (textBefore === ">") {
-        e.preventDefault();
-        const bq = document.createElement("blockquote");
-        const p = document.createElement("p");
-        p.textContent = restText || "";
-        bq.appendChild(p);
-        block.replaceWith(bq);
-        placeCaretAtStart(p);
-        scheduleWysiwygSync();
-        return true;
-      }
-      if (textBefore === "-" || textBefore === "*") {
-        e.preventDefault();
-        const ul = document.createElement("ul");
-        const li = document.createElement("li");
-        li.textContent = restText || "";
-        ul.appendChild(li);
-        block.replaceWith(ul);
-        placeCaretAtStart(li);
-        scheduleWysiwygSync();
-        return true;
-      }
-      if (textBefore === "[]" || textBefore === "[ ]" || textBefore === "- [ ]") {
-        e.preventDefault();
-        const ul = document.createElement("ul");
-        const li = document.createElement("li");
-        li.className = "task-list-item";
-        li.setAttribute("data-task", "true");
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        const sp = document.createElement("span");
-        sp.textContent = restText || "\u200B";
-        li.appendChild(cb);
-        li.appendChild(sp);
-        ul.appendChild(li);
-        block.replaceWith(ul);
-        placeCaretAtStart(sp);
-        scheduleWysiwygSync();
-        return true;
-      }
-      if (textBefore === "1.") {
-        e.preventDefault();
-        const ol = document.createElement("ol");
-        const li = document.createElement("li");
-        li.textContent = restText || "";
-        ol.appendChild(li);
-        block.replaceWith(ol);
-        placeCaretAtStart(li);
-        scheduleWysiwygSync();
-        return true;
-      }
-    }
-
-    if (e.key === "Enter") {
-      const fence = textBefore.match(/^```([a-zA-Z0-9_-]*)$/);
-      if (fence) {
-        e.preventDefault();
-        const pre = document.createElement("pre");
-        pre.setAttribute("data-lang", fence[1] || "");
-        const code = document.createElement("code");
-        code.textContent = "\n";
-        pre.appendChild(code);
-        block.replaceWith(pre);
-        placeCaretAtStart(code);
-        scheduleWysiwygSync();
-        return true;
-      }
-      if (textBefore === "---" || textBefore === "***") {
-        e.preventDefault();
-        const hr = document.createElement("hr");
-        const p = document.createElement("p");
-        p.innerHTML = "<br>";
-        block.replaceWith(hr);
-        hr.insertAdjacentElement("afterend", p);
-        placeCaretAtStart(p);
-        scheduleWysiwygSync();
-        return true;
-      }
-    }
-    return false;
+    range.setStart(node, offset);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
   }
 
   function placeCaretAtStart(el) {
@@ -871,38 +840,610 @@ public enum EditorHTMLBuilder {
     sel.addRange(range);
   }
 
+  function placeCaretAtEnd(el) {
+    const range = document.createRange();
+    const sel = window.getSelection();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  // Normalize bare text node directly under #wysiwyg-editor into a <p> and return current block
+  function getActiveEditableBlock() {
+    const sel = window.getSelection();
+    if (!sel || !sel.isCollapsed || !sel.anchorNode) return null;
+    let anchor = sel.anchorNode;
+    let offset = sel.anchorOffset;
+
+    if (anchor === wysiwygEditor) {
+      ensureWysiwygRootBlock();
+      const firstP = wysiwygEditor.querySelector("p");
+      if (firstP) placeCaretAtStart(firstP);
+      return null;
+    }
+
+    if (anchor.nodeType === Node.TEXT_NODE && anchor.parentElement === wysiwygEditor) {
+      const p = document.createElement("p");
+      anchor.replaceWith(p);
+      p.appendChild(anchor);
+      placeCaret(anchor, offset);
+    }
+
+    const el = anchor.nodeType === Node.ELEMENT_NODE ? anchor : anchor.parentElement;
+    if (!el || !wysiwygEditor.contains(el)) return null;
+    if (el.closest("pre, table, code")) return null;
+    return el.closest("p, div, h1, h2, h3, h4, h5, h6");
+  }
+
+  function createTaskListItem(text, checked) {
+    const li = document.createElement("li");
+    li.className = "task-list-item";
+    li.setAttribute("data-task", "true");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = !!checked;
+    const sp = document.createElement("span");
+    if (text) {
+      sp.textContent = text;
+    } else {
+      sp.innerHTML = "<br>";
+    }
+    li.appendChild(cb);
+    li.appendChild(sp);
+    return { li, sp };
+  }
+
+  // 1. Typora-style Block-Level Live Triggers on Space / Enter
+  function tryApplyBlockPrefixOnKeydown(e) {
+    const sel = window.getSelection();
+    if (!sel || !sel.isCollapsed || !sel.anchorNode) return false;
+
+    const block = getActiveEditableBlock();
+    if (!block) return false;
+
+    const anchor = sel.anchorNode;
+    if (anchor.nodeType !== Node.TEXT_NODE) return false;
+    // Ensure anchor is at the start of the block (no preceding sibling elements with text)
+    if (anchor !== block.firstChild) {
+      let prev = anchor.previousSibling;
+      while (prev) {
+        if (prev.textContent && prev.textContent.replace(/\u200B/g, "").length > 0) return false;
+        prev = prev.previousSibling;
+      }
+    }
+
+    const textBefore = anchor.nodeValue.slice(0, sel.anchorOffset).replace(/\u200B/g, "");
+    const restText = anchor.nodeValue.slice(sel.anchorOffset);
+
+    if (e.key === " ") {
+      // Heading: # .. ###### + Space
+      const hMatch = textBefore.match(/^(#{1,6})$/);
+      if (hMatch) {
+        e.preventDefault();
+        const h = document.createElement("h" + hMatch[1].length);
+        anchor.nodeValue = restText;
+        while (block.firstChild) h.appendChild(block.firstChild);
+        if (!h.textContent.trim()) h.innerHTML = "<br>";
+        block.replaceWith(h);
+        placeCaretAtStart(h);
+        scheduleWysiwygSync();
+        return true;
+      }
+
+      // Blockquote: > + Space
+      if (textBefore === ">") {
+        e.preventDefault();
+        const bq = document.createElement("blockquote");
+        const p = document.createElement("p");
+        anchor.nodeValue = restText;
+        while (block.firstChild) p.appendChild(block.firstChild);
+        if (!p.textContent.trim()) p.innerHTML = "<br>";
+        bq.appendChild(p);
+        block.replaceWith(bq);
+        placeCaretAtStart(p);
+        scheduleWysiwygSync();
+        return true;
+      }
+
+      // Task List: - [ ] / [ ] / [] / - [x] + Space
+      const taskPrefix = textBefore.match(/^(?:[-*+]\s+)?\[([ xX]?)\]$/);
+      if (taskPrefix) {
+        e.preventDefault();
+        const ul = document.createElement("ul");
+        const checked = taskPrefix[1].toLowerCase() === "x";
+        const { li, sp } = createTaskListItem(restText.trim(), checked);
+        ul.appendChild(li);
+        block.replaceWith(ul);
+        placeCaretAtStart(sp);
+        scheduleWysiwygSync();
+        return true;
+      }
+
+      // Unordered List: - / * / + + Space
+      if (textBefore === "-" || textBefore === "*" || textBefore === "+") {
+        e.preventDefault();
+        const ul = document.createElement("ul");
+        const li = document.createElement("li");
+        anchor.nodeValue = restText;
+        while (block.firstChild) li.appendChild(block.firstChild);
+        if (!li.textContent.trim()) li.innerHTML = "<br>";
+        ul.appendChild(li);
+        block.replaceWith(ul);
+        placeCaretAtStart(li);
+        scheduleWysiwygSync();
+        return true;
+      }
+
+      // Ordered List: 1. + Space
+      const olMatch = textBefore.match(/^(\d+)\.$/);
+      if (olMatch) {
+        e.preventDefault();
+        const ol = document.createElement("ol");
+        if (olMatch[1] !== "1") ol.setAttribute("start", olMatch[1]);
+        const li = document.createElement("li");
+        anchor.nodeValue = restText;
+        while (block.firstChild) li.appendChild(block.firstChild);
+        if (!li.textContent.trim()) li.innerHTML = "<br>";
+        ol.appendChild(li);
+        block.replaceWith(ol);
+        placeCaretAtStart(li);
+        scheduleWysiwygSync();
+        return true;
+      }
+    }
+
+    if (e.key === "Enter") {
+      const fullLine = block.textContent.replace(/\u200B/g, "").trim();
+
+      // Fenced Code Block: ```lang + Enter
+      const fence = fullLine.match(/^(?:```|~~~)\s*([a-zA-Z0-9_+-]*)$/);
+      if (fence) {
+        e.preventDefault();
+        const pre = document.createElement("pre");
+        pre.setAttribute("data-lang", fence[1] || "");
+        const code = document.createElement("code");
+        code.textContent = "\n";
+        pre.appendChild(code);
+        block.replaceWith(pre);
+        ensureWysiwygRootBlock();
+        placeCaret(code.firstChild, 0);
+        scheduleWysiwygSync();
+        return true;
+      }
+
+      // Horizontal Rule: --- / *** / ___ + Enter
+      if (/^(?:---|___|\*\*\*)$/.test(fullLine)) {
+        e.preventDefault();
+        const hr = document.createElement("hr");
+        const p = document.createElement("p");
+        p.innerHTML = "<br>";
+        block.replaceWith(hr);
+        hr.insertAdjacentElement("afterend", p);
+        placeCaretAtStart(p);
+        scheduleWysiwygSync();
+        return true;
+      }
+
+      // Quick GFM Table: | 列1 | 列2 | + Enter
+      if (/^\|.+\|$/.test(fullLine)) {
+        const cols = splitTableRow(fullLine).filter((c, i, arr) => !(arr.length === 1 && c === ""));
+        if (cols.length >= 1) {
+          e.preventDefault();
+          const table = document.createElement("table");
+          const thead = document.createElement("thead");
+          const trHead = document.createElement("tr");
+          cols.forEach(colName => {
+            const th = document.createElement("th");
+            th.setAttribute("data-align", "left");
+            th.style.textAlign = "left";
+            th.innerHTML = parseInline(colName) || "列";
+            trHead.appendChild(th);
+          });
+          thead.appendChild(trHead);
+          const tbody = document.createElement("tbody");
+          const trBody = document.createElement("tr");
+          let firstTd = null;
+          cols.forEach((_, idx) => {
+            const td = document.createElement("td");
+            td.style.textAlign = "left";
+            td.innerHTML = "<br>";
+            if (idx === 0) firstTd = td;
+            trBody.appendChild(td);
+          });
+          tbody.appendChild(trBody);
+          table.appendChild(thead);
+          table.appendChild(tbody);
+          block.replaceWith(table);
+          ensureWysiwygRootBlock();
+          if (firstTd) placeCaretAtStart(firstTd);
+          scheduleWysiwygSync();
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  // Fallback block check on input (e.g. after Chinese IME space or full-line typing)
+  function tryApplyBlockPatternOnInput() {
+    const block = getActiveEditableBlock();
+    if (!block || !/^(P|DIV)$/.test(block.tagName)) return false;
+    const raw = block.textContent.replace(/\u200B/g, "").replace(/\u00A0/g, " ");
+    const hMatch = raw.match(/^(#{1,6})\s+(.+)$/);
+    if (hMatch) {
+      const h = document.createElement("h" + hMatch[1].length);
+      h.textContent = hMatch[2];
+      block.replaceWith(h);
+      placeCaretAtEnd(h);
+      return true;
+    }
+    return false;
+  }
+
+  // 2. Typora-style Inline Live Markdown Conversion (**bold**, *italic*, `code`, ~~del~~, [link](url), ![img](url))
+  function tryApplyInlineMarkdown() {
+    const sel = window.getSelection();
+    if (!sel || !sel.isCollapsed || !sel.anchorNode) return false;
+    const node = sel.anchorNode;
+    if (node.nodeType !== Node.TEXT_NODE) return false;
+    const parent = node.parentElement;
+    if (!parent || !wysiwygEditor.contains(parent)) return false;
+    if (parent.closest("pre, code")) return false;
+
+    const offset = sel.anchorOffset;
+    const before = node.nodeValue.slice(0, offset);
+    const after = node.nodeValue.slice(offset);
+
+    const rules = [
+      // Inline code: `code`
+      {
+        regex: /`([^`\n]+)`$/,
+        build: (m) => {
+          const el = document.createElement("code");
+          el.textContent = m[1];
+          return { el, prefixKeep: "" };
+        }
+      },
+      // Image: ![alt](url)
+      {
+        regex: /!\[([^\]]*)\]\(([^)\s]+)\)$/,
+        build: (m) => {
+          const el = document.createElement("img");
+          el.setAttribute("alt", m[1]);
+          el.setAttribute("data-raw-src", m[2]);
+          el.setAttribute("src", resolveUrl(m[2]));
+          return { el, prefixKeep: "" };
+        }
+      },
+      // Link: [label](url)
+      {
+        regex: /(^|[^!])\[([^\]]+)\]\(([^)\s]+)\)$/,
+        build: (m) => {
+          const el = document.createElement("a");
+          el.setAttribute("href", m[3]);
+          el.setAttribute("data-raw-href", m[3]);
+          el.textContent = m[2];
+          return { el, prefixKeep: m[1] || "" };
+        }
+      },
+      // Bold + Italic: ***text***
+      {
+        regex: /\*\*\*([^*\n]+)\*\*\*$/,
+        build: (m) => {
+          const strong = document.createElement("strong");
+          const em = document.createElement("em");
+          em.textContent = m[1];
+          strong.appendChild(em);
+          return { el: strong, prefixKeep: "" };
+        }
+      },
+      // Bold: **text** (guarded so ***text** doesn't fire early)
+      {
+        regex: /(^|[^*])\*\*([^*\n]+)\*\*$/,
+        build: (m) => {
+          const el = document.createElement("strong");
+          el.textContent = m[2];
+          return { el, prefixKeep: m[1] || "" };
+        }
+      },
+      // Bold: __text__
+      {
+        regex: /(^|[^_])__([^_\n]+)__$/,
+        build: (m) => {
+          const el = document.createElement("strong");
+          el.textContent = m[2];
+          return { el, prefixKeep: m[1] || "" };
+        }
+      },
+      // Strikethrough: ~~text~~
+      {
+        regex: /~~([^~\n]+)~~$/,
+        build: (m) => {
+          const el = document.createElement("del");
+          el.textContent = m[1];
+          return { el, prefixKeep: "" };
+        }
+      },
+      // Italic: *text* (guarded so **text* doesn't fire early!)
+      {
+        regex: /(^|[^*])\*([^*\n]+)\*$/,
+        build: (m) => {
+          const el = document.createElement("em");
+          el.textContent = m[2];
+          return { el, prefixKeep: m[1] || "" };
+        }
+      }
+    ];
+
+    for (const rule of rules) {
+      const match = before.match(rule.regex);
+      if (match) {
+        const { el, prefixKeep } = rule.build(match);
+        const startIdx = before.length - match[0].length + prefixKeep.length;
+        const headText = before.slice(0, startIdx);
+
+        const frag = document.createDocumentFragment();
+        if (headText) {
+          frag.appendChild(document.createTextNode(headText));
+        }
+        frag.appendChild(el);
+
+        // Place a zero-width space outside the formatted inline tag so subsequent typing isn't trapped inside it
+        const tailStr = "\u200B" + after;
+        const tailNode = document.createTextNode(tailStr);
+        frag.appendChild(tailNode);
+
+        node.replaceWith(frag);
+        placeCaret(tailNode, 1);
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   function scheduleWysiwygSync() {
     if (isApplyingExternal) return;
+    updateEmptyPlaceholderState();
     if (wysiwygDebounce) clearTimeout(wysiwygDebounce);
     wysiwygDebounce = setTimeout(() => {
       currentMarkdown = serializeBlocks(wysiwygEditor).replace(/\u200B/g, "");
+      updateEmptyPlaceholderState();
       postToSwift({ type: "contentChanged", markdown: currentMarkdown });
-    }, 80);
+    }, 60);
   }
 
+  // IME Composition guards (crucial for macOS Chinese Pinyin input)
+  wysiwygEditor.addEventListener("compositionstart", function() {
+    imeComposing = true;
+  });
+
+  wysiwygEditor.addEventListener("compositionend", function() {
+    imeComposing = false;
+    tryApplyBlockPatternOnInput();
+    tryApplyInlineMarkdown();
+    scheduleWysiwygSync();
+  });
+
   wysiwygEditor.addEventListener("keydown", function(e) {
-    // Inside <pre>, Enter inserts newline; Cmd+Enter exits code block
+    if (imeComposing || e.isComposing || e.keyCode === 229) return;
+
     const sel = window.getSelection();
-    if (sel && sel.anchorNode) {
-      const pre = (sel.anchorNode.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode.parentElement)?.closest("pre");
-      if (pre && e.key === "Enter") {
+    const anchorEl = sel && sel.anchorNode
+      ? (sel.anchorNode.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode.parentElement)
+      : null;
+
+    // A. Inside Fenced Code Block (<pre>)
+    const pre = anchorEl ? anchorEl.closest("pre") : null;
+    if (pre) {
+      if (e.key === "Tab") {
+        e.preventDefault();
+        document.execCommand("insertText", false, "  ");
+        scheduleWysiwygSync();
+        return;
+      }
+      if (e.key === "Enter") {
         e.preventDefault();
         if (e.metaKey) {
-          const p = document.createElement("p");
-          p.innerHTML = "<br>";
-          pre.insertAdjacentElement("afterend", p);
-          placeCaretAtStart(p);
+          // ⌘+Enter jumps out of code block into a clean paragraph below
+          let next = pre.nextElementSibling;
+          if (!next || next.tagName !== "P") {
+            next = document.createElement("p");
+            next.innerHTML = "<br>";
+            pre.insertAdjacentElement("afterend", next);
+          }
+          placeCaretAtStart(next);
         } else {
-          document.execCommand("insertLineBreak");
+          document.execCommand("insertText", false, "\n");
+        }
+        scheduleWysiwygSync();
+        return;
+      }
+      return;
+    }
+
+    // B. Inside Table (<th> / <td>)
+    const cell = anchorEl ? anchorEl.closest("th, td") : null;
+    if (cell) {
+      const table = cell.closest("table");
+      if (e.key === "Tab" && table) {
+        e.preventDefault();
+        const cells = Array.from(table.querySelectorAll("th, td"));
+        const idx = cells.indexOf(cell);
+        if (!e.shiftKey && idx === cells.length - 1) {
+          // Append a new row automatically at end of table
+          const colCount = table.querySelectorAll("thead th, tr:first-child th, tr:first-child td").length;
+          const tbody = table.querySelector("tbody") || table;
+          const tr = document.createElement("tr");
+          let firstNew = null;
+          for (let c = 0; c < colCount; c++) {
+            const td = document.createElement("td");
+            td.innerHTML = "<br>";
+            if (c === 0) firstNew = td;
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+          if (firstNew) placeCaretAtStart(firstNew);
+        } else {
+          const nextIdx = e.shiftKey ? Math.max(0, idx - 1) : Math.min(cells.length - 1, idx + 1);
+          placeCaretAtEnd(cells[nextIdx]);
+        }
+        scheduleWysiwygSync();
+        return;
+      }
+      if (e.key === "Enter" && table) {
+        e.preventDefault();
+        if (e.metaKey) {
+          let next = table.nextElementSibling;
+          if (!next || next.tagName !== "P") {
+            next = document.createElement("p");
+            next.innerHTML = "<br>";
+            table.insertAdjacentElement("afterend", next);
+          }
+          placeCaretAtStart(next);
+        } else {
+          // Move down or insert new row
+          const colCount = table.querySelectorAll("thead th").length || cell.parentElement.children.length;
+          const colIdx = Array.from(cell.parentElement.children).indexOf(cell);
+          const nextRow = cell.parentElement.nextElementSibling;
+          if (nextRow && nextRow.children[colIdx]) {
+            placeCaretAtEnd(nextRow.children[colIdx]);
+          } else {
+            const tbody = table.querySelector("tbody") || table;
+            const tr = document.createElement("tr");
+            let targetTd = null;
+            for (let c = 0; c < colCount; c++) {
+              const td = document.createElement("td");
+              td.innerHTML = "<br>";
+              if (c === colIdx) targetTd = td;
+              tr.appendChild(td);
+            }
+            tbody.appendChild(tr);
+            if (targetTd) placeCaretAtStart(targetTd);
+          }
         }
         scheduleWysiwygSync();
         return;
       }
     }
-    tryApplyWysiwygPrefixShortcut(e);
+
+    // C. Inside Task List Item (<li class="task-list-item">)
+    const taskLi = anchorEl ? anchorEl.closest("li.task-list-item") : null;
+    if (taskLi && e.key === "Enter") {
+      e.preventDefault();
+      const span = taskLi.querySelector("span");
+      const txt = (span ? span.textContent : taskLi.textContent).replace(/\u200B/g, "").trim();
+      if (!txt) {
+        // Empty task item + Enter -> exit task list into normal paragraph
+        const ul = taskLi.parentElement;
+        const p = document.createElement("p");
+        p.innerHTML = "<br>";
+        ul.insertAdjacentElement("afterend", p);
+        taskLi.remove();
+        if (!ul.children.length) ul.remove();
+        placeCaretAtStart(p);
+      } else {
+        const { li, sp } = createTaskListItem("", false);
+        taskLi.insertAdjacentElement("afterend", li);
+        placeCaretAtStart(sp);
+      }
+      scheduleWysiwygSync();
+      return;
+    }
+
+    // D. Inside Heading (<h1>..<h6>): Enter creates clean <p> on next line; Backspace at start reverts to <p>
+    const heading = anchorEl ? anchorEl.closest("h1, h2, h3, h4, h5, h6") : null;
+    if (heading && sel && sel.isCollapsed) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const range = sel.getRangeAt(0);
+        const tailRange = range.cloneRange();
+        tailRange.selectNodeContents(heading);
+        tailRange.setStart(range.endContainer, range.endOffset);
+        const tailFrag = tailRange.extractContents();
+        if (!heading.textContent.trim()) heading.innerHTML = "<br>";
+        const p = document.createElement("p");
+        p.appendChild(tailFrag);
+        if (!p.textContent.trim() && !p.querySelector("br, img")) {
+          p.innerHTML = "<br>";
+        }
+        heading.insertAdjacentElement("afterend", p);
+        placeCaretAtStart(p);
+        scheduleWysiwygSync();
+        return;
+      }
+      if (e.key === "Backspace" && sel.anchorOffset === 0 && (sel.anchorNode === heading || sel.anchorNode === heading.firstChild)) {
+        e.preventDefault();
+        const p = document.createElement("p");
+        while (heading.firstChild) p.appendChild(heading.firstChild);
+        if (!p.innerHTML) p.innerHTML = "<br>";
+        heading.replaceWith(p);
+        placeCaretAtStart(p);
+        scheduleWysiwygSync();
+        return;
+      }
+    }
+
+    // E. Inside Blockquote: Enter on empty paragraph exits blockquote
+    const bq = anchorEl ? anchorEl.closest("blockquote") : null;
+    if (bq && e.key === "Enter") {
+      const pInBq = anchorEl.closest("p, div");
+      if (pInBq && pInBq.textContent.replace(/\u200B/g, "").trim() === "") {
+        e.preventDefault();
+        const outP = document.createElement("p");
+        outP.innerHTML = "<br>";
+        bq.insertAdjacentElement("afterend", outP);
+        pInBq.remove();
+        if (!bq.textContent.trim()) bq.remove();
+        placeCaretAtStart(outP);
+        scheduleWysiwygSync();
+        return;
+      }
+    }
+
+    // F. Block Markdown prefix shortcuts (# , > , - , 1. , - [ ] , ```, ---, | table |)
+    tryApplyBlockPrefixOnKeydown(e);
   });
 
-  wysiwygEditor.addEventListener("input", scheduleWysiwygSync);
+  wysiwygEditor.addEventListener("input", function(e) {
+    if (isApplyingExternal) return;
+    if (imeComposing || e.isComposing) return;
+    ensureWysiwygRootBlock();
+    tryApplyBlockPatternOnInput();
+    tryApplyInlineMarkdown();
+    scheduleWysiwygSync();
+  });
+
+  // Smart Markdown Paste: pasting raw Markdown text into WYSIWYG renders blocks & inline formats immediately
+  wysiwygEditor.addEventListener("paste", function(e) {
+    const sel = window.getSelection();
+    const anchorEl = sel && sel.anchorNode
+      ? (sel.anchorNode.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode.parentElement)
+      : null;
+    if (anchorEl && anchorEl.closest("pre, code")) return;
+
+    const htmlData = e.clipboardData ? e.clipboardData.getData("text/html") : "";
+    const plain = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+    if (!plain) return;
+
+    const looksLikeMarkdown =
+      !htmlData &&
+      (/(^|\n)\s*(#{1,6}\s+|```|~~~|>\s+|[-*+]\s+|\d+\.\s+|\|.+\|)/.test(plain) ||
+       /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\)|!\[[^\]]*\]\([^)]+\))/.test(plain));
+
+    if (looksLikeMarkdown) {
+      e.preventDefault();
+      const rendered = parseMarkdown(plain, false);
+      if (rendered) {
+        document.execCommand("insertHTML", false, rendered);
+        ensureWysiwygRootBlock();
+        scheduleWysiwygSync();
+      }
+    }
+  });
+
   wysiwygEditor.addEventListener("change", function(e) {
     if (e.target && e.target.type === "checkbox") {
       scheduleWysiwygSync();
@@ -927,7 +1468,6 @@ public enum EditorHTMLBuilder {
     }
   });
 
-  // Proportional scroll sync in Split mode
   sourceTextarea.addEventListener("scroll", function() {
     const maxSrc = sourceTextarea.scrollHeight - sourceTextarea.clientHeight;
     if (maxSrc <= 0) return;
@@ -936,7 +1476,6 @@ public enum EditorHTMLBuilder {
     splitPreviewScroll.scrollTop = ratio * maxPrev;
   });
 
-  // Intercept external link clicks -> open in system default browser
   document.addEventListener("click", function(e) {
     const link = e.target.closest ? e.target.closest("a") : null;
     if (!link) return;
@@ -970,6 +1509,13 @@ public enum EditorHTMLBuilder {
       sourceTextarea.scrollTop = 0;
       splitPreviewScroll.scrollTop = 0;
       isApplyingExternal = false;
+      if (currentMode === "wysiwyg") {
+        wysiwygEditor.focus();
+        const firstP = wysiwygEditor.querySelector("p");
+        if (firstP && !currentMarkdown) {
+          placeCaretAtStart(firstP);
+        }
+      }
     },
     setTheme: function(theme) {
       document.documentElement.setAttribute("data-theme", theme);
@@ -984,6 +1530,10 @@ public enum EditorHTMLBuilder {
       syncModeVisibility();
       if (mode === "wysiwyg") {
         wysiwygEditor.focus();
+        const firstP = wysiwygEditor.querySelector("p");
+        if (firstP && !currentMarkdown) {
+          placeCaretAtStart(firstP);
+        }
       } else if (mode === "split") {
         sourceTextarea.focus();
       }
@@ -1011,12 +1561,12 @@ public enum EditorHTMLBuilder {
         else if (cmd === "inlineCode") {
           const sel = window.getSelection();
           if (sel && sel.toString()) {
-            document.execCommand("insertHTML", false, "<code>" + escapeHTML(sel.toString()) + "</code>");
+            document.execCommand("insertHTML", false, "<code>" + escapeHTML(sel.toString()) + "</code>\u200B");
           }
         } else if (cmd === "link") {
           const sel = window.getSelection();
           const txt = (sel && sel.toString()) || "链接";
-          document.execCommand("insertHTML", false, '<a href="https://">' + escapeHTML(txt) + "</a>");
+          document.execCommand("insertHTML", false, '<a href="https://">' + escapeHTML(txt) + "</a>\u200B");
         }
         scheduleWysiwygSync();
       }
