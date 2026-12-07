@@ -101,7 +101,7 @@ struct RootContentView: View {
             // Right Controls: strictly hover-only so reading stays pure and distraction-free
             HStack(spacing: 6) {
                 Button {
-                    store.newDocument()
+                    store.requestNewWindow()
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 11.5, weight: .medium))
@@ -113,7 +113,7 @@ struct RootContentView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help("新建文档 (⌘N)")
+                .help("新建窗口文档 (⌘N)")
 
                 Button {
                     store.requestExportPDF()

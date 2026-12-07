@@ -3,51 +3,74 @@ import Foundation
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let store = DocumentStore()
     let updater = UpdateService()
-    private var windowController: MainWindowController?
+    private var windowControllers: [MainWindowController] = []
     private var pendingOpenURLs: [URL] = []
+    private var isBroadcastingTheme = false
+
+    private var activeWindowController: MainWindowController? {
+        if let keyWin = NSApp.keyWindow,
+           let matched = windowControllers.first(where: { $0.window === keyWin }) {
+            return matched
+        }
+        if let mainWin = NSApp.mainWindow,
+           let matched = windowControllers.first(where: { $0.window === mainWin }) {
+            return matched
+        }
+        return windowControllers.last
+    }
+
+    private var activeStore: DocumentStore? {
+        activeWindowController?.store
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         setupMainMenu()
 
         updater.confirmBeforeRestart = { [weak self] in
-            self?.store.confirmDiscardIfNeeded() ?? true
+            self?.confirmDiscardAllWindows() ?? true
         }
         updater.currentOpenFilePathProvider = { [weak self] in
-            self?.store.currentFileURL?.path
+            self?.activeStore?.currentFileURL?.path
         }
 
-        let wc = MainWindowController(store: store, updater: updater)
-        self.windowController = wc
-        wc.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
-
-        // Start background automatic update detection
-        updater.startAutomaticChecks()
-
-        // Handle file passed via CLI arguments (e.g. `./MDE README.md`)
+        // Handle files passed via CLI arguments or Finder Open With
         let cliPaths = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
-        if let firstPath = cliPaths.first {
-            let expanded = (firstPath as NSString).expandingTildeInPath
+        let initialURLs: [URL] = cliPaths.compactMap { path in
+            let expanded = (path as NSString).expandingTildeInPath
             let url = URL(fileURLWithPath: expanded)
-            if FileManager.default.fileExists(atPath: url.path) {
-                store.openURL(url)
-            }
-        } else if let pending = pendingOpenURLs.first {
-            store.openURL(pending)
-            pendingOpenURLs.removeAll()
+            return FileManager.default.fileExists(atPath: url.path) ? url : nil
         }
+
+        if !initialURLs.isEmpty {
+            for url in initialURLs {
+                openURLInAppropriateWindow(url)
+            }
+        } else if !pendingOpenURLs.isEmpty {
+            let queued = pendingOpenURLs
+            pendingOpenURLs.removeAll()
+            for url in queued {
+                openURLInAppropriateWindow(url)
+            }
+        } else {
+            _ = createWindow(blankDocument: false, cascadeFrom: nil)
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        updater.startAutomaticChecks()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let first = urls.first else { return }
-        if windowController != nil {
-            store.openURL(first)
-        } else {
-            pendingOpenURLs.append(first)
+        guard !urls.isEmpty else { return }
+        if windowControllers.isEmpty && !NSApp.isRunning {
+            pendingOpenURLs.append(contentsOf: urls)
+            return
         }
+        for url in urls {
+            openURLInAppropriateWindow(url)
+        }
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -58,7 +81,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if updater.isTerminatingForUpdate {
             return .terminateNow
         }
-        return store.confirmDiscardIfNeeded() ? .terminateNow : .terminateCancel
+        return confirmDiscardAllWindows() ? .terminateNow : .terminateCancel
+    }
+
+    // MARK: - Multi-Window Management
+
+    @discardableResult
+    private func createWindow(blankDocument: Bool, cascadeFrom referenceWindow: NSWindow?) -> MainWindowController {
+        let store = DocumentStore(blankDocument: blankDocument)
+        let wc = MainWindowController(store: store, updater: updater)
+
+        store.onNewWindowRequested = { [weak self, weak wc] in
+            self?.createWindow(blankDocument: true, cascadeFrom: wc?.window)
+        }
+
+        wc.onWindowClosed = { [weak self] closed in
+            self?.windowControllers.removeAll { $0 === closed }
+        }
+
+        wc.onThemeSynced = { [weak self] newTheme, source in
+            guard let self = self, !self.isBroadcastingTheme else { return }
+            self.isBroadcastingTheme = true
+            defer { self.isBroadcastingTheme = false }
+            for controller in self.windowControllers where controller !== source {
+                if controller.store.theme != newTheme {
+                    controller.store.theme = newTheme
+                }
+            }
+        }
+
+        if let ref = referenceWindow {
+            wc.cascadePosition(from: ref)
+        }
+
+        windowControllers.append(wc)
+        wc.showWindow(nil)
+        wc.window?.makeKeyAndOrderFront(nil)
+        return wc
+    }
+
+    private func openURLInAppropriateWindow(_ url: URL) {
+        let standardized = url.standardizedFileURL
+        // Focus existing window if this exact file is already open
+        if let existing = windowControllers.first(where: { $0.store.currentFileURL?.standardizedFileURL == standardized }) {
+            existing.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        // Reuse an untouched welcome window; otherwise open in a dedicated new window
+        if let reusable = activeWindowController, reusable.store.isUntouchedWelcomeGuide {
+            reusable.store.openURL(url)
+            reusable.window?.makeKeyAndOrderFront(nil)
+        } else {
+            let wc = createWindow(blankDocument: false, cascadeFrom: activeWindowController?.window)
+            wc.store.openURL(url)
+        }
+    }
+
+    private func confirmDiscardAllWindows() -> Bool {
+        for wc in windowControllers where wc.store.isDirty {
+            wc.window?.makeKeyAndOrderFront(nil)
+            if !wc.store.confirmDiscardIfNeeded() {
+                return false
+            }
+        }
+        return true
     }
 
     // MARK: - Menu Actions
@@ -69,15 +156,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func actionNewDocument() { store.newDocument() }
-    @objc private func actionOpenFile() { store.openFilePanel() }
-    @objc private func actionOpenFolder() { store.openFolderPanel() }
-    @objc private func actionSave() { _ = store.saveDocument() }
-    @objc private func actionSaveAs() { _ = store.saveDocumentAs() }
-    @objc private func actionExportPDF() { store.requestExportPDF() }
+    /// Always opens a brand-new blank editor window without replacing current window content.
+    @objc private func actionNewDocument() {
+        _ = createWindow(blankDocument: true, cascadeFrom: activeWindowController?.window)
+    }
+
+    @objc private func actionOpenFile() {
+        let targetStore = activeStore ?? createWindow(blankDocument: false, cascadeFrom: nil).store
+        targetStore.openFilePanel()
+    }
+
+    @objc private func actionOpenFolder() {
+        let targetStore = activeStore ?? createWindow(blankDocument: false, cascadeFrom: nil).store
+        targetStore.openFolderPanel()
+    }
+
+    @objc private func actionSave() { _ = activeStore?.saveDocument() }
+    @objc private func actionSaveAs() { _ = activeStore?.saveDocumentAs() }
+    @objc private func actionExportPDF() { activeStore?.requestExportPDF() }
 
     @objc private func actionPaste() {
-        if store.mode != .read, let (imgData, ext) = Self.extractImageFromPasteboard() {
+        if let store = activeStore,
+           store.mode != .read,
+           let (imgData, ext) = Self.extractImageFromPasteboard() {
             if let saved = store.savePastedImageData(imgData, preferredExtension: ext) {
                 store.onInsertImageRequested?(saved.markdownPath, saved.displayURL, "image")
                 return
@@ -90,7 +191,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let pb = NSPasteboard.general
         let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "tiff", "tif"]
 
-        // 1. Image file copied from Finder
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
            urls.count == 1,
            let fileURL = urls.first,
@@ -105,12 +205,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return (fileData, ext)
         }
 
-        // 2. Raw screenshot / copied image data (PNG or TIFF)
         if let pngData = pb.data(forType: .png), !pngData.isEmpty {
             return (pngData, "png")
         }
         if let tiffData = pb.data(forType: .tiff), !tiffData.isEmpty {
-            // Avoid hijacking rich formatted text that happens to carry a preview image
             if let plain = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !plain.isEmpty,
                !plain.hasPrefix("http://"),
@@ -134,17 +232,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return rep.representation(using: .png, properties: [:])
     }
 
-    @objc private func actionToggleReadEdit() { store.toggleReadEdit() }
-    @objc private func actionModeRead() { store.mode = .read }
-    @objc private func actionModeWysiwyg() { store.mode = .wysiwyg }
-    @objc private func actionModeSplit() { store.mode = .split }
-    @objc private func actionToggleTheme() { store.toggleTheme() }
-    @objc private func actionToggleSidebar() { store.toggleSidebar() }
+    @objc private func actionToggleReadEdit() { activeStore?.toggleReadEdit() }
+    @objc private func actionModeRead() { activeStore?.mode = .read }
+    @objc private func actionModeWysiwyg() { activeStore?.mode = .wysiwyg }
+    @objc private func actionModeSplit() { activeStore?.mode = .split }
+    @objc private func actionToggleTheme() { activeStore?.toggleTheme() }
+    @objc private func actionToggleSidebar() { activeStore?.toggleSidebar() }
 
-    @objc private func actionFormatBold() { store.triggerFormatting(.bold) }
-    @objc private func actionFormatItalic() { store.triggerFormatting(.italic) }
-    @objc private func actionFormatInlineCode() { store.triggerFormatting(.inlineCode) }
-    @objc private func actionFormatLink() { store.triggerFormatting(.link) }
+    @objc private func actionFormatBold() { activeStore?.triggerFormatting(.bold) }
+    @objc private func actionFormatItalic() { activeStore?.triggerFormatting(.italic) }
+    @objc private func actionFormatInlineCode() { activeStore?.triggerFormatting(.inlineCode) }
+    @objc private func actionFormatLink() { activeStore?.triggerFormatting(.link) }
 
     // MARK: - Native macOS Menu Bar
 

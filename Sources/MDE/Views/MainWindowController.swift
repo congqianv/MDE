@@ -3,9 +3,12 @@ import SwiftUI
 
 @MainActor
 public final class MainWindowController: NSWindowController, NSWindowDelegate {
-    private let store: DocumentStore
+    public let store: DocumentStore
     private let updater: UpdateService
     private var mouseMonitor: Any?
+
+    public var onWindowClosed: ((MainWindowController) -> Void)?
+    public var onThemeSynced: ((AppTheme, MainWindowController) -> Void)?
 
     public init(store: DocumentStore, updater: UpdateService) {
         self.store = store
@@ -27,7 +30,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             defer: false
         )
 
-        window.title = "MDE"
+        window.title = store.displayTitle
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = false
@@ -46,10 +49,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         applyWindowTheme(store.theme)
 
         store.onThemeChanged = { [weak self] newTheme in
-            self?.applyWindowTheme(newTheme)
+            guard let self = self else { return }
+            self.applyWindowTheme(newTheme)
+            self.onThemeSynced?(newTheme, self)
         }
         store.onDirtyStateChanged = { [weak self] dirty in
             self?.window?.isDocumentEdited = dirty
+        }
+        store.onTitleChanged = { [weak self] newTitle in
+            self?.window?.title = newTitle
         }
 
         installTopHoverMonitor()
@@ -64,6 +72,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let monitor = mouseMonitor {
             NSEvent.removeMonitor(monitor)
         }
+    }
+
+    public func cascadePosition(from referenceWindow: NSWindow?) {
+        guard let win = self.window, let ref = referenceWindow else { return }
+        let topLeft = NSPoint(x: ref.frame.minX + 26, y: ref.frame.maxY - 26)
+        win.setFrameTopLeftPoint(topLeft)
     }
 
     public func applyWindowTheme(_ theme: AppTheme) {
@@ -81,6 +95,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private func removeTopHoverMonitor() {
+        if let monitor = mouseMonitor {
+            NSEvent.removeMonitor(monitor)
+            mouseMonitor = nil
+        }
+    }
+
     private func evaluateMouseHover() {
         guard let window = self.window, window.isVisible else { return }
         let screenPoint = NSEvent.mouseLocation
@@ -93,7 +114,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             return
         }
 
-        // macOS screen coordinates have origin at bottom-left: top edge is winFrame.maxY
+        // Only reveal hover bar for the topmost window directly under the mouse cursor
+        let topWindowNum = NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0)
+        guard topWindowNum == window.windowNumber else {
+            if store.isHoveringTopZone {
+                store.isHoveringTopZone = false
+            }
+            return
+        }
+
         let distanceFromTop = winFrame.maxY - screenPoint.y
         let threshold: CGFloat = store.isHoveringTopZone ? 64.0 : 48.0
         let shouldHover = distanceFromTop >= -4.0 && distanceFromTop <= threshold
@@ -107,6 +136,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
         store.confirmDiscardIfNeeded()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        removeTopHoverMonitor()
+        onWindowClosed?(self)
     }
 
     public func windowDidBecomeKey(_ notification: Notification) {

@@ -114,16 +114,22 @@ public final class DocumentStore: ObservableObject {
 
     public var onThemeChanged: ((AppTheme) -> Void)?
     public var onDirtyStateChanged: ((Bool) -> Void)?
+    public var onTitleChanged: ((String) -> Void)?
     public var onScrollToHeadingRequested: ((Int) -> Void)?
     public var onFormattingCommandRequested: ((FormattingCommand) -> Void)?
     public var onInsertImageRequested: ((String, String, String) -> Void)?
     public var onBaseDirUpdatedAfterSave: ((String, String) -> Void)?
     public var onExportPDFRequested: (() -> Void)?
+    public var onNewWindowRequested: (() -> Void)?
 
     public let pendingAssetsDirectory: URL
 
     private var savedBaselineText: String
     private var isShowingWelcomeGuide: Bool = true
+
+    public var isUntouchedWelcomeGuide: Bool {
+        isShowingWelcomeGuide && currentFileURL == nil && !isDirty
+    }
 
     public static let welcomeMarkdown = """
     # MDE
@@ -155,24 +161,36 @@ public final class DocumentStore: ObservableObject {
     ```
     """
 
-    public init() {
+    public init(blankDocument: Bool = false) {
         if let raw = UserDefaults.standard.string(forKey: Self.themeDefaultsKey),
            let savedTheme = AppTheme(rawValue: raw) {
             self.theme = savedTheme
         } else {
             self.theme = .dark
         }
-        let initial = Self.welcomeMarkdown
         self.pendingAssetsDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("mde-pending-assets", isDirectory: true)
         try? FileManager.default.createDirectory(
             at: self.pendingAssetsDirectory,
             withIntermediateDirectories: true
         )
-        self.markdownText = initial
-        self.savedBaselineText = initial
-        self.outlineItems = Self.extractOutline(from: initial)
-        self.wordCount = Self.computeWordCount(for: initial)
+
+        if blankDocument {
+            self.isShowingWelcomeGuide = false
+            self.mode = .wysiwyg
+            self.markdownText = ""
+            self.savedBaselineText = ""
+            self.outlineItems = []
+            self.wordCount = 0
+        } else {
+            let initial = Self.welcomeMarkdown
+            self.isShowingWelcomeGuide = true
+            self.mode = .read
+            self.markdownText = initial
+            self.savedBaselineText = initial
+            self.outlineItems = Self.extractOutline(from: initial)
+            self.wordCount = Self.computeWordCount(for: initial)
+        }
     }
 
     public var displayTitle: String {
@@ -205,6 +223,14 @@ public final class DocumentStore: ObservableObject {
 
     public func requestExportPDF() {
         onExportPDFRequested?()
+    }
+
+    public func requestNewWindow() {
+        if let openWindow = onNewWindowRequested {
+            openWindow()
+        } else {
+            newDocument()
+        }
     }
 
     /// Persists a pasted image either directly to `<docDir>/assets/` (if the document has a file URL)
@@ -353,6 +379,7 @@ public final class DocumentStore: ObservableObject {
             mode = .read
         }
         refreshDirtyFlag()
+        onTitleChanged?(displayTitle)
         externalContentRevision &+= 1
     }
 
@@ -405,6 +432,7 @@ public final class DocumentStore: ObservableObject {
         wordCount = 0
         mode = .wysiwyg
         refreshDirtyFlag()
+        onTitleChanged?(displayTitle)
         externalContentRevision &+= 1
     }
 
@@ -505,6 +533,7 @@ public final class DocumentStore: ObservableObject {
             outlineItems = Self.extractOutline(from: finalMarkdown)
             wordCount = Self.computeWordCount(for: finalMarkdown)
             refreshDirtyFlag()
+            onTitleChanged?(displayTitle)
             if contentChangedDuringSave || dirChanged {
                 onBaseDirUpdatedAfterSave?(url.deletingLastPathComponent().path, finalMarkdown)
             }

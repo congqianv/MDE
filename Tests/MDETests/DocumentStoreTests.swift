@@ -36,6 +36,13 @@ final class DocumentStoreTests: XCTestCase {
         XCTAssertEqual(store.mode, .read)
         XCTAssertFalse(store.isSidebarVisible)
         XCTAssertFalse(store.isDirty)
+        XCTAssertTrue(store.isUntouchedWelcomeGuide)
+
+        let blankStore = DocumentStore(blankDocument: true)
+        XCTAssertEqual(blankStore.mode, .wysiwyg)
+        XCTAssertEqual(blankStore.markdownText, "")
+        XCTAssertFalse(blankStore.isDirty)
+        XCTAssertFalse(blankStore.isUntouchedWelcomeGuide)
     }
 
     func testSemanticVersionComparison() {
