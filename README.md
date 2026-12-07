@@ -37,13 +37,9 @@ swift run MDE
 ./scripts/package-dmg.sh
 ```
 
-## GitHub Actions 自动打包
+## GitHub Actions 自动打包与发版
 
 仓库内置 [`.github/workflows/package.yml`](.github/workflows/package.yml)：
 
-1. **日常推送 / 手动触发**：推送到 `main` 分支或在 Actions 页面点击 **Run workflow**，自动构建 Universal (`arm64` + `x86_64`) 安装包 `MDE.dmg` 并上传至 Workflow Artifacts。
-2. **版本发布**：推送 `v*` 标签自动创建 GitHub Release 并挂载 `MDE.dmg`：
-   ```bash
-   git tag v1.0.0
-   git push origin v1.0.0
-   ```
+1. **自动发布 Release**：每次推送到 `main` 分支（或在 Actions 页面手动点击 **Run workflow**），自动按 `v1.0.<构建号>` 编译 Universal (`arm64` + `x86_64`) 安装包，并将 `MDE.dmg` 与 `MDE-macOS.zip` 自动发布到 **GitHub Releases**。
+2. **自定义版本号**：也可手动推送自定义标签（如 `git tag v2.0.0 && git push origin v2.0.0`）按指定版本号创建 Release。
