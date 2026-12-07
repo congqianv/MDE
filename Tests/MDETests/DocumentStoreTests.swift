@@ -123,5 +123,23 @@ final class DocumentStoreTests: XCTestCase {
         recent.clearAll()
         XCTAssertTrue(recent.items.isEmpty)
     }
+
+    @MainActor
+    func testAppPreferencesPersistsCloseBehavior() {
+        let suiteName = "mde.test.prefs.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let prefs1 = AppPreferences(userDefaults: defaults)
+        XCTAssertEqual(prefs1.closeBehavior, .ask)
+
+        prefs1.closeBehavior = .minimize
+        let prefs2 = AppPreferences(userDefaults: defaults)
+        XCTAssertEqual(prefs2.closeBehavior, .minimize)
+
+        prefs2.closeBehavior = .closeWindow
+        let prefs3 = AppPreferences(userDefaults: defaults)
+        XCTAssertEqual(prefs3.closeBehavior, .closeWindow)
+    }
 }
 #endif

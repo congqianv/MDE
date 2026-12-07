@@ -7,7 +7,7 @@ final class SeamlessWKWebView: WKWebView {
         // Let app-level menu shortcuts pass straight to NSMenu (including ⌘V so native image paste runs first!)
         if event.modifierFlags.contains(.command) {
             let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
-            let appShortcuts: Set<String> = ["o", "s", "n", "e", "1", "2", "3", "l", "\\", "q", "w", "h", "m", "b", "i", "k", "v", "r"]
+            let appShortcuts: Set<String> = ["o", "s", "n", "e", "1", "2", "3", "l", "\\", "q", "w", "h", "m", "b", "i", "k", "v", "r", ","]
             if appShortcuts.contains(chars) {
                 if NSApp.mainMenu?.performKeyEquivalent(with: event) == true {
                     return true

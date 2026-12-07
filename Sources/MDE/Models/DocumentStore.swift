@@ -137,6 +137,7 @@ public final class DocumentStore: ObservableObject {
     public var onExportPDFRequested: (() -> Void)?
     public var onNewWindowRequested: (() -> Void)?
     public var onOpenRecentInNewWindow: ((URL) -> Void)?
+    public var onOpenSettingsRequested: (() -> Void)?
 
     public let pendingAssetsDirectory: URL
 
@@ -263,6 +264,10 @@ public final class DocumentStore: ObservableObject {
 
     public func requestExportPDF() {
         onExportPDFRequested?()
+    }
+
+    public func requestOpenSettings() {
+        onOpenSettingsRequested?()
     }
 
     public func requestNewWindow() {

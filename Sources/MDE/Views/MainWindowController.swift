@@ -176,7 +176,46 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - NSWindowDelegate
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        store.confirmDiscardIfNeeded()
+        switch AppPreferences.shared.closeBehavior {
+        case .minimize:
+            sender.miniaturize(nil)
+            return false
+
+        case .closeWindow:
+            return store.confirmDiscardIfNeeded()
+
+        case .ask:
+            let alert = NSAlert()
+            alert.messageText = "关闭「\(store.displayTitle)」窗口"
+            alert.informativeText = "请选择点击关闭按钮时的操作，之后可在「设置 (⌘,)」中随时修改。"
+            alert.alertStyle = .informational
+            alert.addButton(withTitle: "关闭窗口")
+            alert.addButton(withTitle: "最小化")
+            alert.addButton(withTitle: "取消")
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = "记住本次选择，下次不再提示"
+
+            let response = alert.runModal()
+            let rememberChoice = (alert.suppressionButton?.state == .on)
+
+            switch response {
+            case .alertFirstButtonReturn:
+                if rememberChoice {
+                    AppPreferences.shared.closeBehavior = .closeWindow
+                }
+                return store.confirmDiscardIfNeeded()
+
+            case .alertSecondButtonReturn:
+                if rememberChoice {
+                    AppPreferences.shared.closeBehavior = .minimize
+                }
+                sender.miniaturize(nil)
+                return false
+
+            default:
+                return false
+            }
+        }
     }
 
     public func windowWillClose(_ notification: Notification) {

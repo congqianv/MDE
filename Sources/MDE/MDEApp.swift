@@ -5,6 +5,7 @@ import Foundation
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let updater = UpdateService()
     private var windowControllers: [MainWindowController] = []
+    private var settingsWindowController: SettingsWindowController?
     private var pendingOpenURLs: [URL] = []
     private var isBroadcastingTheme = false
 
@@ -75,7 +76,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        windowControllers.isEmpty
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            // Restore minimized window first; otherwise open a fresh Recent Files window
+            if let minimized = windowControllers.last(where: { $0.window?.isMiniaturized == true }),
+               let win = minimized.window {
+                win.deminiaturize(nil)
+                win.makeKeyAndOrderFront(nil)
+            } else if let existing = windowControllers.last?.window {
+                existing.makeKeyAndOrderFront(nil)
+            } else {
+                _ = createWindow(initialKind: .recentHome, cascadeFrom: nil)
+            }
+        }
+        return true
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -100,6 +117,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.openRecentFileInNewWindow(url, cascadeFrom: wc?.window)
         }
 
+        store.onOpenSettingsRequested = { [weak self] in
+            self?.actionOpenSettings()
+        }
+
         wc.onWindowClosed = { [weak self] closed in
             self?.windowControllers.removeAll { $0 === closed }
         }
@@ -113,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     controller.store.theme = newTheme
                 }
             }
+            self.settingsWindowController?.applyTheme(newTheme)
         }
 
         if let ref = referenceWindow {
@@ -169,6 +191,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             await updater.checkForUpdates(userInitiated: true)
         }
+    }
+
+    @objc private func actionOpenSettings() {
+        if settingsWindowController == nil {
+            let currentTheme = activeStore?.theme ?? DocumentStore(initialKind: .recentHome).theme
+            settingsWindowController = SettingsWindowController(
+                preferences: AppPreferences.shared,
+                updater: updater,
+                initialTheme: currentTheme,
+                themeProvider: { [weak self] in
+                    self?.activeStore?.theme ?? .dark
+                },
+                onSelectTheme: { [weak self] newTheme in
+                    guard let self = self else { return }
+                    self.isBroadcastingTheme = true
+                    defer { self.isBroadcastingTheme = false }
+                    for controller in self.windowControllers {
+                        if controller.store.theme != newTheme {
+                            controller.store.theme = newTheme
+                        }
+                    }
+                    UserDefaults.standard.set(newTheme.rawValue, forKey: "mde.preferredTheme")
+                }
+            )
+        }
+        settingsWindowController?.present()
     }
 
     /// Always opens a brand-new blank editor window without replacing current window content.
@@ -279,6 +327,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenuItem.submenu = appMenu
         appMenu.addItem(withTitle: "关于 MDE", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(withTitle: "检查更新…", action: #selector(actionCheckForUpdates), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "设置…", action: #selector(actionOpenSettings), keyEquivalent: ",")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "隐藏 MDE", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")

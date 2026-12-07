@@ -188,6 +188,14 @@ struct RootContentView: View {
                 ) {
                     store.toggleTheme()
                 }
+
+                headerIconButton(
+                    systemName: "gearshape",
+                    isActive: false,
+                    help: "设置 (⌘,)"
+                ) {
+                    store.requestOpenSettings()
+                }
             }
             .padding(.trailing, 12)
             .opacity(showRightControls ? 1.0 : 0.0)
