@@ -1,0 +1,64 @@
+name: Build & Package MDE
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package-macos:
+    name: Build Universal macOS App & DMG
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Check Swift Version
+        run: swift --version
+
+      - name: Run Unit Tests
+        run: swift test
+
+      - name: Build Universal MDE.app & MDE.dmg
+        env:
+          MDE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '1.0.0' }}
+        run: |
+          MDE_VERSION="${MDE_VERSION#v}"
+          export MDE_VERSION
+          chmod +x scripts/package-dmg.sh scripts/generate-icon.swift
+          ./scripts/package-dmg.sh --universal
+
+      - name: Verify Code Signature & Bundle
+        run: |
+          test -d dist/MDE.app
+          test -f dist/MDE.dmg
+          codesign --verify --deep --strict dist/MDE.app
+          lipo -archs dist/MDE.app/Contents/MacOS/MDE
+
+      - name: Upload DMG & ZIP Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MDE-macOS-Universal
+          path: |
+            dist/MDE.dmg
+            dist/MDE-macOS.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/MDE.dmg
+            dist/MDE-macOS.zip
+          generate_release_notes: true

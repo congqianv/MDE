@@ -1,0 +1,533 @@
+import AppKit
+import Combine
+import Foundation
+import UniformTypeIdentifiers
+
+public enum AppTheme: String, CaseIterable {
+    case dark
+    case light
+
+    public var hexString: String {
+        switch self {
+        case .dark: return "#272727"
+        case .light: return "#FFFFFF"
+        }
+    }
+
+    public var nsBackgroundColor: NSColor {
+        switch self {
+        case .dark:
+            return NSColor(srgbRed: 0x27 / 255.0, green: 0x27 / 255.0, blue: 0x27 / 255.0, alpha: 1.0)
+        case .light:
+            return NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+        }
+    }
+
+    public var isDark: Bool { self == .dark }
+}
+
+public enum EditorMode: String, CaseIterable {
+    case read
+    case wysiwyg
+    case split
+
+    public var label: String {
+        switch self {
+        case .read: return "阅读"
+        case .wysiwyg: return "编辑"
+        case .split: return "分栏"
+        }
+    }
+}
+
+public enum SidebarTab: String, CaseIterable {
+    case outline
+    case files
+
+    public var label: String {
+        switch self {
+        case .outline: return "大纲"
+        case .files: return "文件"
+        }
+    }
+}
+
+public struct OutlineItem: Identifiable, Equatable {
+    public let id: String
+    public let level: Int
+    public let title: String
+    public let headingIndex: Int
+
+    public init(id: String, level: Int, title: String, headingIndex: Int) {
+        self.id = id
+        self.level = level
+        self.title = title
+        self.headingIndex = headingIndex
+    }
+}
+
+public struct FileNode: Identifiable, Equatable {
+    public let id: String
+    public let url: URL
+    public let name: String
+    public let isDirectory: Bool
+    public let children: [FileNode]
+}
+
+public enum FormattingCommand: String {
+    case bold
+    case italic
+    case inlineCode
+    case link
+}
+
+@MainActor
+public final class DocumentStore: ObservableObject {
+    private static let themeDefaultsKey = "mde.preferredTheme"
+    private nonisolated static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
+
+    @Published public var theme: AppTheme {
+        didSet {
+            UserDefaults.standard.set(theme.rawValue, forKey: Self.themeDefaultsKey)
+            onThemeChanged?(theme)
+        }
+    }
+
+    /// Opens in Pure Read mode by default, per product specification.
+    @Published public var mode: EditorMode = .read
+    /// Sidebar is hidden by default, only shown on demand (⌘\).
+    @Published public var isSidebarVisible: Bool = false
+    @Published public var sidebarTab: SidebarTab = .outline
+    @Published public var isHoveringTopZone: Bool = false
+
+    @Published public private(set) var currentFileURL: URL?
+    @Published public private(set) var workspaceFolderURL: URL?
+    @Published public private(set) var markdownText: String
+    @Published public private(set) var outlineItems: [OutlineItem] = []
+    @Published public private(set) var folderNodes: [FileNode] = []
+    @Published public private(set) var isDirty: Bool = false
+    @Published public private(set) var wordCount: Int = 0
+
+    /// Revision counter incremented only when Swift loads/replaces external content (open/new),
+    /// preventing feedback loops while typing inside the WebView.
+    @Published public private(set) var externalContentRevision: Int = 0
+
+    public var onThemeChanged: ((AppTheme) -> Void)?
+    public var onDirtyStateChanged: ((Bool) -> Void)?
+    public var onScrollToHeadingRequested: ((Int) -> Void)?
+    public var onFormattingCommandRequested: ((FormattingCommand) -> Void)?
+
+    private var savedBaselineText: String
+    private var isShowingWelcomeGuide: Bool = true
+
+    public static let welcomeMarkdown = """
+    # MDE
+
+    极简、纯粹的原生 Markdown 阅读与编辑工具。打开即进入无干扰的**纯净阅读**模式。
+
+    > 界面平时不展示任何工具栏与侧边栏；将鼠标移至窗口顶部即可浮现模式与深浅色控制。
+
+    ## 常用快捷键
+
+    | 快捷键 | 功能说明 |
+    | :--- | :--- |
+    | `⌘O` / `⌘⇧O` | 打开 `.md` 文件 / 打开文件夹目录 |
+    | `⌘E` | 在 **纯净阅读** 与 **所见即所得编辑** 之间切换 |
+    | `⌘1` / `⌘2` / `⌘3` | 纯净阅读 / 所见即所得 / 源码分栏 |
+    | `⌘S` / `⌘⇧S` | 保存当前修改 / 另存为 |
+    | `⌘⇧L` | 一键切换深色 `#272727` 与浅色 `#FFFFFF` |
+    | `⌘\\` | 按需呼出或收起大纲与文件列表 |
+
+    ## 排版预览
+
+    - [x] 默认纯净阅读模式，锁定只读防误触
+    - [x] 深色 `#272727` 与浅色 `#FFFFFF` 全窗一体无边框画布
+    - [x] 支持拖拽 `.md` 文件或文件夹直接打开
+
+    ```bash
+    # 通过命令行或右键“打开方式”直接用 MDE 阅读
+    open -a MDE README.md
+    ```
+    """
+
+    public init() {
+        if let raw = UserDefaults.standard.string(forKey: Self.themeDefaultsKey),
+           let savedTheme = AppTheme(rawValue: raw) {
+            self.theme = savedTheme
+        } else {
+            self.theme = .dark
+        }
+        let initial = Self.welcomeMarkdown
+        self.markdownText = initial
+        self.savedBaselineText = initial
+        self.outlineItems = Self.extractOutline(from: initial)
+        self.wordCount = Self.computeWordCount(for: initial)
+    }
+
+    public var displayTitle: String {
+        if let url = currentFileURL {
+            return url.lastPathComponent
+        }
+        return isShowingWelcomeGuide ? "MDE 指南" : "未命名.md"
+    }
+
+    public func toggleTheme() {
+        theme = (theme == .dark) ? .light : .dark
+    }
+
+    public func toggleReadEdit() {
+        mode = (mode == .read) ? .wysiwyg : .read
+    }
+
+    public func toggleSidebar() {
+        isSidebarVisible.toggle()
+    }
+
+    public func scrollToHeading(_ item: OutlineItem) {
+        onScrollToHeadingRequested?(item.headingIndex)
+    }
+
+    public func triggerFormatting(_ command: FormattingCommand) {
+        if mode == .read { return }
+        onFormattingCommandRequested?(command)
+    }
+
+    /// Called when the user edits text inside WYSIWYG or Split view.
+    public func updateMarkdownFromEditor(_ newText: String) {
+        guard newText != markdownText else { return }
+        if isShowingWelcomeGuide {
+            isShowingWelcomeGuide = false
+            savedBaselineText = ""
+        }
+        markdownText = newText
+        outlineItems = Self.extractOutline(from: newText)
+        wordCount = Self.computeWordCount(for: newText)
+        refreshDirtyFlag()
+    }
+
+    /// Programmatically sets content (primarily for testing and file loading).
+    public func replaceContent(_ text: String, fileURL: URL?, resetModeToRead: Bool = true) {
+        currentFileURL = fileURL
+        isShowingWelcomeGuide = false
+        markdownText = text
+        savedBaselineText = text
+        outlineItems = Self.extractOutline(from: text)
+        wordCount = Self.computeWordCount(for: text)
+        if resetModeToRead {
+            mode = .read
+        }
+        refreshDirtyFlag()
+        externalContentRevision &+= 1
+    }
+
+    private func refreshDirtyFlag() {
+        let dirty: Bool
+        if isShowingWelcomeGuide {
+            dirty = false
+        } else if currentFileURL != nil {
+            dirty = (markdownText != savedBaselineText)
+        } else {
+            dirty = !markdownText.isEmpty
+        }
+        if dirty != isDirty {
+            isDirty = dirty
+            onDirtyStateChanged?(dirty)
+        }
+    }
+
+    // MARK: - File & Folder Operations
+
+    @discardableResult
+    public func confirmDiscardIfNeeded() -> Bool {
+        guard isDirty else { return true }
+        let alert = NSAlert()
+        alert.messageText = "文档「\(displayTitle)」有未保存的修改"
+        alert.informativeText = "是否在继续前保存更改？"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "保存")
+        alert.addButton(withTitle: "不保存")
+        alert.addButton(withTitle: "取消")
+
+        let response = alert.runModal()
+        switch response {
+        case .alertFirstButtonReturn:
+            return saveDocument()
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public func newDocument() {
+        guard confirmDiscardIfNeeded() else { return }
+        currentFileURL = nil
+        isShowingWelcomeGuide = false
+        markdownText = ""
+        savedBaselineText = ""
+        outlineItems = []
+        wordCount = 0
+        mode = .wysiwyg
+        refreshDirtyFlag()
+        externalContentRevision &+= 1
+    }
+
+    public func openFilePanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = Self.allowedMarkdownUTTypes()
+        panel.prompt = "打开"
+        if panel.runModal() == .OK, let url = panel.url {
+            openURL(url)
+        }
+    }
+
+    public func openFolderPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "选择文件夹"
+        if panel.runModal() == .OK, let url = panel.url {
+            loadWorkspaceFolder(url, revealSidebar: true)
+        }
+    }
+
+    public func openURL(_ url: URL) {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return }
+        if isDir.boolValue {
+            loadWorkspaceFolder(url, revealSidebar: true)
+            return
+        }
+        guard confirmDiscardIfNeeded() else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            let content = String(data: data, encoding: .utf8)
+                ?? String(data: data, encoding: .utf16)
+                ?? String(decoding: data, as: UTF8.self)
+
+            replaceContent(content, fileURL: url, resetModeToRead: true)
+            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+
+            let parentDir = url.deletingLastPathComponent()
+            if workspaceFolderURL == nil || !url.path.hasPrefix(workspaceFolderURL!.path) {
+                loadWorkspaceFolder(parentDir, revealSidebar: false)
+            }
+        } catch {
+            presentErrorAlert(title: "无法读取文件", message: error.localizedDescription)
+        }
+    }
+
+    public func loadWorkspaceFolder(_ folderURL: URL, revealSidebar: Bool) {
+        workspaceFolderURL = folderURL
+        folderNodes = Self.scanMarkdownTree(in: folderURL, depth: 0, maxDepth: 3)
+        if revealSidebar {
+            sidebarTab = .files
+            isSidebarVisible = true
+        }
+    }
+
+    @discardableResult
+    public func saveDocument() -> Bool {
+        if let url = currentFileURL {
+            return writeCurrentContent(to: url)
+        } else {
+            return saveDocumentAs()
+        }
+    }
+
+    @discardableResult
+    public func saveDocumentAs() -> Bool {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.nameFieldStringValue = currentFileURL?.lastPathComponent ?? "未命名.md"
+        panel.canCreateDirectories = true
+        panel.prompt = "保存"
+        guard panel.runModal() == .OK, let targetURL = panel.url else {
+            return false
+        }
+        return writeCurrentContent(to: targetURL)
+    }
+
+    private func writeCurrentContent(to url: URL) -> Bool {
+        do {
+            try markdownText.write(to: url, atomically: true, encoding: .utf8)
+            currentFileURL = url
+            isShowingWelcomeGuide = false
+            savedBaselineText = markdownText
+            refreshDirtyFlag()
+            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+            if workspaceFolderURL == nil {
+                loadWorkspaceFolder(url.deletingLastPathComponent(), revealSidebar: false)
+            } else {
+                folderNodes = Self.scanMarkdownTree(in: workspaceFolderURL!, depth: 0, maxDepth: 3)
+            }
+            return true
+        } catch {
+            presentErrorAlert(title: "保存失败", message: error.localizedDescription)
+            return false
+        }
+    }
+
+    private func presentErrorAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = .critical
+        alert.runModal()
+    }
+
+    private static func allowedMarkdownUTTypes() -> [UTType] {
+        var types: [UTType] = [.plainText]
+        for ext in markdownExtensions {
+            if let t = UTType(filenameExtension: ext), !types.contains(t) {
+                types.insert(t, at: 0)
+            }
+        }
+        return types
+    }
+
+    // MARK: - Pure Parsing Helpers (Testable)
+
+    public nonisolated static func isMarkdownFile(_ url: URL) -> Bool {
+        markdownExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    public nonisolated static func extractOutline(from markdown: String) -> [OutlineItem] {
+        var items: [OutlineItem] = []
+        var inFence = false
+        var fenceToken = ""
+        var headingIdx = 0
+
+        let lines = markdown.components(separatedBy: .newlines)
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                let marker = String(trimmed.prefix(3))
+                if !inFence {
+                    inFence = true
+                    fenceToken = marker
+                } else if marker == fenceToken {
+                    inFence = false
+                    fenceToken = ""
+                }
+                continue
+            }
+            if inFence { continue }
+
+            // ATX Heading (# to ####)
+            var hashCount = 0
+            for ch in trimmed {
+                if ch == "#" { hashCount += 1 } else { break }
+            }
+            if (1...4).contains(hashCount),
+               trimmed.count > hashCount,
+               trimmed[trimmed.index(trimmed.startIndex, offsetBy: hashCount)].isWhitespace {
+                var titleText = String(trimmed.dropFirst(hashCount)).trimmingCharacters(in: .whitespaces)
+                // Strip trailing closing hashes like "## Title ##"
+                while titleText.hasSuffix("#") {
+                    titleText.removeLast()
+                }
+                titleText = titleText
+                    .trimmingCharacters(in: .whitespaces)
+                    .replacingOccurrences(of: "`", with: "")
+                    .replacingOccurrences(of: "**", with: "")
+                    .replacingOccurrences(of: "*", with: "")
+                if !titleText.isEmpty {
+                    items.append(
+                        OutlineItem(
+                            id: "h-\(headingIdx)",
+                            level: hashCount,
+                            title: titleText,
+                            headingIndex: headingIdx
+                        )
+                    )
+                    headingIdx += 1
+                }
+            } else if (5...6).contains(hashCount),
+                      trimmed.count > hashCount,
+                      trimmed[trimmed.index(trimmed.startIndex, offsetBy: hashCount)].isWhitespace {
+                // Keep headingIndex aligned with H1..H6 DOM heading order
+                headingIdx += 1
+            }
+        }
+        return items
+    }
+
+    public nonisolated static func computeWordCount(for text: String) -> Int {
+        var cjkCount = 0
+        var asciiBuffer = ""
+        var wordTokens = 0
+
+        for scalar in text.unicodeScalars {
+            if (0x4E00...0x9FFF).contains(scalar.value)
+                || (0x3400...0x4DBF).contains(scalar.value)
+                || (0xF900...0xFAFF).contains(scalar.value) {
+                cjkCount += 1
+                if !asciiBuffer.isEmpty {
+                    wordTokens += 1
+                    asciiBuffer.removeAll(keepingCapacity: true)
+                }
+            } else if CharacterSet.alphanumerics.contains(scalar) {
+                asciiBuffer.unicodeScalars.append(scalar)
+            } else {
+                if !asciiBuffer.isEmpty {
+                    wordTokens += 1
+                    asciiBuffer.removeAll(keepingCapacity: true)
+                }
+            }
+        }
+        if !asciiBuffer.isEmpty {
+            wordTokens += 1
+        }
+        return cjkCount + wordTokens
+    }
+
+    public nonisolated static func scanMarkdownTree(in directory: URL, depth: Int, maxDepth: Int) -> [FileNode] {
+        guard depth <= maxDepth else { return [] }
+        let ignoredDirs: Set<String> = ["node_modules", ".git", ".build", "dist", "DerivedData", ".swiftpm"]
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        var folders: [FileNode] = []
+        var files: [FileNode] = []
+
+        for entry in entries {
+            let name = entry.lastPathComponent
+            if ignoredDirs.contains(name) { continue }
+            let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir {
+                let children = scanMarkdownTree(in: entry, depth: depth + 1, maxDepth: maxDepth)
+                if !children.isEmpty {
+                    folders.append(FileNode(
+                        id: entry.path,
+                        url: entry,
+                        name: name,
+                        isDirectory: true,
+                        children: children
+                    ))
+                }
+            } else if isMarkdownFile(entry) {
+                files.append(FileNode(
+                    id: entry.path,
+                    url: entry,
+                    name: name,
+                    isDirectory: false,
+                    children: []
+                ))
+            }
+        }
+
+        folders.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        files.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return folders + files
+    }
+}
