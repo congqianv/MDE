@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = DocumentStore()
+    let updater = UpdateService()
     private var windowController: MainWindowController?
     private var pendingOpenURLs: [URL] = []
 
@@ -11,10 +12,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         setupMainMenu()
 
-        let wc = MainWindowController(store: store)
+        updater.confirmBeforeRestart = { [weak self] in
+            self?.store.confirmDiscardIfNeeded() ?? true
+        }
+        updater.currentOpenFilePathProvider = { [weak self] in
+            self?.store.currentFileURL?.path
+        }
+
+        let wc = MainWindowController(store: store, updater: updater)
         self.windowController = wc
         wc.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
+
+        // Start background automatic update detection
+        updater.startAutomaticChecks()
 
         // Handle file passed via CLI arguments (e.g. `./MDE README.md`)
         let cliPaths = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
@@ -44,10 +55,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        store.confirmDiscardIfNeeded() ? .terminateNow : .terminateCancel
+        if updater.isTerminatingForUpdate {
+            return .terminateNow
+        }
+        return store.confirmDiscardIfNeeded() ? .terminateNow : .terminateCancel
     }
 
     // MARK: - Menu Actions
+
+    @objc private func actionCheckForUpdates() {
+        Task { @MainActor in
+            await updater.checkForUpdates(userInitiated: true)
+        }
+    }
 
     @objc private func actionNewDocument() { store.newDocument() }
     @objc private func actionOpenFile() { store.openFilePanel() }
@@ -78,6 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenu = NSMenu()
         appMenuItem.submenu = appMenu
         appMenu.addItem(withTitle: "关于 MDE", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: "检查更新…", action: #selector(actionCheckForUpdates), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "隐藏 MDE", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")

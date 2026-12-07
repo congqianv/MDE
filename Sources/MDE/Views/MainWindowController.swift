@@ -4,10 +4,12 @@ import SwiftUI
 @MainActor
 public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let store: DocumentStore
+    private let updater: UpdateService
     private var mouseMonitor: Any?
 
-    public init(store: DocumentStore) {
+    public init(store: DocumentStore, updater: UpdateService) {
         self.store = store
+        self.updater = updater
 
         let contentRect = NSRect(x: 0, y: 0, width: 960, height: 680)
         let styleMask: NSWindow.StyleMask = [
@@ -33,7 +35,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.tabbingMode = .disallowed
         window.toolbar = nil
 
-        let rootView = RootContentView(store: store)
+        let rootView = RootContentView(store: store, updater: updater)
         let hostingView = NSHostingView(rootView: rootView)
         window.contentView = hostingView
         window.center()

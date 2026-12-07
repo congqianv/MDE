@@ -37,5 +37,13 @@ final class DocumentStoreTests: XCTestCase {
         XCTAssertFalse(store.isSidebarVisible)
         XCTAssertFalse(store.isDirty)
     }
+
+    func testSemanticVersionComparison() {
+        XCTAssertTrue(UpdateService.isVersionNewer(remote: "v1.0.5", than: "1.0.4"))
+        XCTAssertTrue(UpdateService.isVersionNewer(remote: "1.1.0", than: "1.0.99"))
+        XCTAssertTrue(UpdateService.isVersionNewer(remote: "v2.0", than: "1.9.9"))
+        XCTAssertFalse(UpdateService.isVersionNewer(remote: "v1.0.4", than: "1.0.4"))
+        XCTAssertFalse(UpdateService.isVersionNewer(remote: "v1.0.3", than: "1.0.4"))
+    }
 }
 #endif
