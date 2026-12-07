@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct RootContentView: View {
     @ObservedObject var store: DocumentStore
     @ObservedObject var updater: UpdateService
+    @ObservedObject var recentFiles: RecentFilesStore
     @State private var isDropTargeted: Bool = false
 
     private var isDark: Bool { store.theme.isDark }
@@ -42,38 +43,58 @@ struct RootContentView: View {
     }
 
     private var showTitleSection: Bool {
-        store.isHoveringTopZone || updater.shouldShowTitleIndicator
+        store.isHoveringTopZone || updater.shouldShowTitleIndicator || store.isShowingRecentHome
+    }
+
+    private var showRightControls: Bool {
+        store.isHoveringTopZone || store.isRecentPopoverVisible
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            if store.isSidebarVisible {
-                SidebarDrawerView(store: store)
-                    .transition(.move(edge: .leading))
-            }
+        ZStack {
+            HStack(spacing: 0) {
+                if store.isSidebarVisible && !store.isShowingRecentHome {
+                    SidebarDrawerView(store: store)
+                        .transition(.move(edge: .leading))
+                }
 
-            ZStack(alignment: .top) {
-                MarkdownWebCanvas(store: store)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.top, 28)
+                ZStack(alignment: .top) {
+                    if store.isShowingRecentHome {
+                        RecentFilesHomeView(store: store, recentFiles: recentFiles)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        MarkdownWebCanvas(store: store)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(.top, store.titlebarHeight)
+                    }
 
-                topHeaderOverlay
+                    topHeaderOverlay
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(canvasBackground)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(canvasBackground)
+
+            // Floating Recent Files modal when triggered inside a document window
+            if store.isRecentPopoverVisible && !store.isShowingRecentHome {
+                RecentFilesFloatingOverlay(store: store, recentFiles: recentFiles)
+                    .transition(.opacity)
+                    .zIndex(20)
+            }
         }
-        .background(canvasBackground)
         .ignoresSafeArea(.container, edges: .top)
+        .animation(.easeOut(duration: 0.14), value: store.isRecentPopoverVisible)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDroppedProviders(providers)
         }
     }
 
+    /// Aligned to the exact measured centerline of the macOS red/yellow/green traffic-light buttons.
     private var topHeaderOverlay: some View {
-        HStack(spacing: 10) {
-            // Title Area: Document Name + Dirty Dot + Auto-Update Pill
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
+        HStack(alignment: .center, spacing: 10) {
+            // Left Title Area: Document Name + Dirty Dot + Auto-Update Pill
+            HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .center, spacing: 6) {
                     Text(store.displayTitle)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(mutedFg)
@@ -93,99 +114,91 @@ struct RootContentView: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
             }
-            .padding(.leading, store.isSidebarVisible ? 16 : 78)
+            .padding(.leading, (store.isSidebarVisible && !store.isShowingRecentHome) ? 14 : store.trafficLightClearance)
             .allowsHitTesting(showTitleSection)
 
             Spacer()
 
             // Right Controls: strictly hover-only so reading stays pure and distraction-free
-            HStack(spacing: 6) {
-                Button {
-                    store.requestNewWindow()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(primaryFg)
-                        .frame(width: 26, height: 25)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(controlGroupBg)
-                        )
-                }
-                .buttonStyle(.plain)
-                .help("新建窗口文档 (⌘N)")
-
-                Button {
-                    store.requestExportPDF()
-                } label: {
-                    Image(systemName: "arrow.down.doc")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(primaryFg)
-                        .frame(width: 26, height: 25)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(controlGroupBg)
-                        )
-                }
-                .buttonStyle(.plain)
-                .help("导出为 PDF (⌘⇧E)")
-
-                HStack(spacing: 2) {
-                    ForEach(EditorMode.allCases, id: \.self) { item in
-                        let active = (store.mode == item)
-                        Button {
-                            store.mode = item
-                        } label: {
-                            Text(item.label)
-                                .font(.system(size: 11.5, weight: active ? .medium : .regular))
-                                .foregroundColor(active ? primaryFg : mutedFg)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 3.5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(active ? controlActiveBg : Color.clear)
-                                        .shadow(
-                                            color: (!isDark && active) ? Color.black.opacity(0.06) : .clear,
-                                            radius: 1,
-                                            x: 0,
-                                            y: 1
-                                        )
-                                )
-                        }
-                        .buttonStyle(.plain)
+            HStack(alignment: .center, spacing: 5) {
+                if !store.isShowingRecentHome {
+                    headerIconButton(
+                        systemName: "clock.arrow.circlepath",
+                        isActive: store.isRecentPopoverVisible,
+                        help: "最近打开 (⌘⇧R)"
+                    ) {
+                        store.toggleRecentPopover()
                     }
                 }
-                .padding(2)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(controlGroupBg)
-                )
 
-                Button {
-                    store.toggleTheme()
-                } label: {
-                    Image(systemName: isDark ? "sun.max" : "moon")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(primaryFg)
-                        .frame(width: 26, height: 25)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(controlGroupBg)
-                        )
+                headerIconButton(
+                    systemName: "plus",
+                    isActive: false,
+                    help: "新建窗口文档 (⌘N)"
+                ) {
+                    store.requestNewWindow()
                 }
-                .buttonStyle(.plain)
-                .help("切换深浅色主题 (⌘⇧L)")
+
+                if !store.isShowingRecentHome {
+                    headerIconButton(
+                        systemName: "arrow.down.doc",
+                        isActive: false,
+                        help: "导出为 PDF (⌘⇧E)"
+                    ) {
+                        store.requestExportPDF()
+                    }
+
+                    HStack(spacing: 2) {
+                        ForEach(EditorMode.allCases, id: \.self) { item in
+                            let active = (store.mode == item)
+                            Button {
+                                store.mode = item
+                            } label: {
+                                Text(item.label)
+                                    .font(.system(size: 11, weight: active ? .medium : .regular))
+                                    .foregroundColor(active ? primaryFg : mutedFg)
+                                    .padding(.horizontal, 8)
+                                    .frame(height: 18)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                            .fill(active ? controlActiveBg : Color.clear)
+                                            .shadow(
+                                                color: (!isDark && active) ? Color.black.opacity(0.06) : .clear,
+                                                radius: 1,
+                                                x: 0,
+                                                y: 1
+                                            )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(2)
+                    .frame(height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(controlGroupBg)
+                    )
+                }
+
+                headerIconButton(
+                    systemName: isDark ? "sun.max" : "moon",
+                    isActive: false,
+                    help: "切换深浅色主题 (⌘⇧L)"
+                ) {
+                    store.toggleTheme()
+                }
             }
-            .padding(.trailing, 14)
-            .opacity(store.isHoveringTopZone ? 1.0 : 0.0)
-            .allowsHitTesting(store.isHoveringTopZone)
+            .padding(.trailing, 12)
+            .opacity(showRightControls ? 1.0 : 0.0)
+            .allowsHitTesting(showRightControls)
         }
-        .frame(height: 40)
+        .frame(height: store.titlebarHeight)
         .background(
             LinearGradient(
                 colors: [
-                    canvasBackground.opacity(showTitleSection ? 1.0 : 0.0),
-                    canvasBackground.opacity(showTitleSection ? 0.90 : 0.0),
+                    canvasBackground.opacity((showTitleSection || showRightControls) ? 1.0 : 0.0),
+                    canvasBackground.opacity((showTitleSection || showRightControls) ? 0.92 : 0.0),
                     canvasBackground.opacity(0.0)
                 ],
                 startPoint: .top,
@@ -198,6 +211,26 @@ struct RootContentView: View {
         .animation(.easeOut(duration: 0.16), value: updater.isDismissedForSession)
     }
 
+    private func headerIconButton(
+        systemName: String,
+        isActive: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(isActive ? accentCol : primaryFg)
+                .frame(width: 24, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isActive ? accentCol.opacity(isDark ? 0.18 : 0.12) : controlGroupBg)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
     @ViewBuilder
     private var titleUpdateBadge: some View {
         switch updater.status {
@@ -208,14 +241,14 @@ struct RootContentView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 11))
+                            .font(.system(size: 10.5))
                         Text("发现新版本 v\(info.version) · 点击更新")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 10.5, weight: .medium))
                             .lineLimit(1)
                     }
                     .foregroundColor(accentCol)
-                    .padding(.leading, 8)
-                    .padding(.vertical, 3.5)
+                    .padding(.leading, 7)
+                    .frame(height: 20)
                 }
                 .buttonStyle(.plain)
                 .help("一键在线下载并自动替换重启为 MDE v\(info.version)")
@@ -224,10 +257,10 @@ struct RootContentView: View {
                     updater.dismissBanner()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 8.5, weight: .semibold))
                         .foregroundColor(mutedFg)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 5)
+                        .frame(height: 20)
                 }
                 .buttonStyle(.plain)
                 .help("本次暂不提示")
@@ -242,18 +275,18 @@ struct RootContentView: View {
             )
 
         case .downloading(let info, let progress):
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 ProgressView()
                     .controlSize(.mini)
-                    .scaleEffect(0.8)
+                    .scaleEffect(0.75)
                 Text("正在更新 v\(info.version) · \(Int(progress * 100))%")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 10.5, weight: .medium))
                     .monospacedDigit()
                     .foregroundColor(accentCol)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3.5)
+            .padding(.horizontal, 8)
+            .frame(height: 20)
             .background(
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
@@ -275,14 +308,14 @@ struct RootContentView: View {
             HStack(spacing: 5) {
                 ProgressView()
                     .controlSize(.mini)
-                    .scaleEffect(0.8)
+                    .scaleEffect(0.75)
                 Text("正在安装 v\(info.version) 并重启…")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 10.5, weight: .medium))
                     .foregroundColor(accentCol)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3.5)
+            .padding(.horizontal, 8)
+            .frame(height: 20)
             .background(
                 Capsule(style: .continuous)
                     .fill(accentCol.opacity(isDark ? 0.16 : 0.11))
@@ -296,13 +329,13 @@ struct RootContentView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 10))
                         Text("更新失败 · 重试")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 10.5, weight: .medium))
                     }
                     .foregroundColor(warnCol)
-                    .padding(.leading, 8)
-                    .padding(.vertical, 3.5)
+                    .padding(.leading, 7)
+                    .frame(height: 20)
                 }
                 .buttonStyle(.plain)
                 .help(message)
@@ -311,7 +344,7 @@ struct RootContentView: View {
                     updater.openReleasePageInBrowser(info)
                 } label: {
                     Text("下载页")
-                        .font(.system(size: 10.5, weight: .regular))
+                        .font(.system(size: 10, weight: .regular))
                         .foregroundColor(mutedFg)
                         .underline()
                 }
@@ -321,10 +354,10 @@ struct RootContentView: View {
                     updater.dismissBanner()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 8.5, weight: .semibold))
                         .foregroundColor(mutedFg)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 5)
+                        .frame(height: 20)
                 }
                 .buttonStyle(.plain)
             }

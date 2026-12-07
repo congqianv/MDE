@@ -38,7 +38,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.tabbingMode = .disallowed
         window.toolbar = nil
 
-        let rootView = RootContentView(store: store, updater: updater)
+        let rootView = RootContentView(
+            store: store,
+            updater: updater,
+            recentFiles: RecentFilesStore.shared
+        )
         let hostingView = NSHostingView(rootView: rootView)
         window.contentView = hostingView
         window.center()
@@ -47,6 +51,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
 
         applyWindowTheme(store.theme)
+        syncTitlebarMetrics()
 
         store.onThemeChanged = { [weak self] newTheme in
             guard let self = self else { return }
@@ -61,6 +66,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
 
         installTopHoverMonitor()
+        DispatchQueue.main.async { [weak self] in
+            self?.syncTitlebarMetrics()
+        }
     }
 
     @available(*, unavailable)
@@ -84,6 +92,39 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard let window = self.window else { return }
         window.backgroundColor = theme.nsBackgroundColor
         window.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+    }
+
+    /// Reads the live macOS standard traffic-light button geometry so custom title text
+    /// and header controls align on the exact same vertical centerline as the red/yellow/green dots.
+    private func syncTitlebarMetrics() {
+        guard let window = self.window,
+              let contentView = window.contentView else { return }
+
+        if let closeBtn = window.standardWindowButton(.closeButton),
+           let btnSuperview = closeBtn.superview {
+            let rectInContent = contentView.convert(closeBtn.frame, from: btnSuperview)
+            let centerFromTop = contentView.isFlipped
+                ? rectInContent.midY
+                : (contentView.bounds.height - rectInContent.midY)
+            if centerFromTop > 8 && centerFromTop < 32 {
+                let alignedHeight = round(centerFromTop * 2.0)
+                if abs(store.titlebarHeight - alignedHeight) > 0.5 {
+                    store.titlebarHeight = alignedHeight
+                }
+            }
+        } else {
+            let fallback = max(28, window.frame.height - window.contentLayoutRect.height)
+            store.titlebarHeight = fallback
+        }
+
+        if let zoomBtn = window.standardWindowButton(.zoomButton),
+           let btnSuperview = zoomBtn.superview {
+            let zoomInContent = contentView.convert(zoomBtn.frame, from: btnSuperview)
+            let clearance = max(68, ceil(zoomInContent.maxX + 12))
+            if abs(store.trafficLightClearance - clearance) > 0.5 {
+                store.trafficLightClearance = clearance
+            }
+        }
     }
 
     private func installTopHoverMonitor() {
@@ -144,7 +185,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func windowDidBecomeKey(_ notification: Notification) {
+        syncTitlebarMetrics()
         evaluateMouseHover()
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        syncTitlebarMetrics()
     }
 
     public func windowDidResignKey(_ notification: Notification) {

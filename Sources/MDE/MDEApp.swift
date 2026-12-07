@@ -54,7 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 openURLInAppropriateWindow(url)
             }
         } else {
-            _ = createWindow(blankDocument: false, cascadeFrom: nil)
+            // Direct app launch without a specific file: display Recent Files home screen
+            _ = createWindow(initialKind: .recentHome, cascadeFrom: nil)
         }
 
         NSApp.activate(ignoringOtherApps: true)
@@ -87,12 +88,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Multi-Window Management
 
     @discardableResult
-    private func createWindow(blankDocument: Bool, cascadeFrom referenceWindow: NSWindow?) -> MainWindowController {
-        let store = DocumentStore(blankDocument: blankDocument)
+    private func createWindow(initialKind: InitialWindowKind, cascadeFrom referenceWindow: NSWindow?) -> MainWindowController {
+        let store = DocumentStore(initialKind: initialKind)
         let wc = MainWindowController(store: store, updater: updater)
 
         store.onNewWindowRequested = { [weak self, weak wc] in
-            self?.createWindow(blankDocument: true, cascadeFrom: wc?.window)
+            self?.createWindow(initialKind: .blankDocument, cascadeFrom: wc?.window)
+        }
+
+        store.onOpenRecentInNewWindow = { [weak self, weak wc] url in
+            self?.openRecentFileInNewWindow(url, cascadeFrom: wc?.window)
         }
 
         wc.onWindowClosed = { [weak self] closed in
@@ -120,6 +125,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return wc
     }
 
+    private func openRecentFileInNewWindow(_ url: URL, cascadeFrom referenceWindow: NSWindow?) {
+        let standardized = url.standardizedFileURL
+        if let existing = windowControllers.first(where: { $0.store.currentFileURL?.standardizedFileURL == standardized }) {
+            existing.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        let wc = createWindow(initialKind: .blankDocument, cascadeFrom: referenceWindow)
+        wc.store.openURL(url)
+    }
+
     private func openURLInAppropriateWindow(_ url: URL) {
         let standardized = url.standardizedFileURL
         // Focus existing window if this exact file is already open
@@ -128,12 +143,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        // Reuse an untouched welcome window; otherwise open in a dedicated new window
-        if let reusable = activeWindowController, reusable.store.isUntouchedWelcomeGuide {
+        // Reuse an untouched launcher/welcome window; otherwise open in a dedicated new window
+        if let reusable = activeWindowController, reusable.store.isUntouchedLauncherOrGuide {
             reusable.store.openURL(url)
             reusable.window?.makeKeyAndOrderFront(nil)
         } else {
-            let wc = createWindow(blankDocument: false, cascadeFrom: activeWindowController?.window)
+            let wc = createWindow(initialKind: .blankDocument, cascadeFrom: activeWindowController?.window)
             wc.store.openURL(url)
         }
     }
@@ -158,16 +173,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Always opens a brand-new blank editor window without replacing current window content.
     @objc private func actionNewDocument() {
-        _ = createWindow(blankDocument: true, cascadeFrom: activeWindowController?.window)
+        _ = createWindow(initialKind: .blankDocument, cascadeFrom: activeWindowController?.window)
+    }
+
+    @objc private func actionToggleRecentPopover() {
+        if let store = activeStore {
+            store.toggleRecentPopover()
+        } else {
+            _ = createWindow(initialKind: .recentHome, cascadeFrom: nil)
+        }
     }
 
     @objc private func actionOpenFile() {
-        let targetStore = activeStore ?? createWindow(blankDocument: false, cascadeFrom: nil).store
+        let targetStore = activeStore ?? createWindow(initialKind: .recentHome, cascadeFrom: nil).store
         targetStore.openFilePanel()
     }
 
     @objc private func actionOpenFolder() {
-        let targetStore = activeStore ?? createWindow(blankDocument: false, cascadeFrom: nil).store
+        let targetStore = activeStore ?? createWindow(initialKind: .recentHome, cascadeFrom: nil).store
         targetStore.openFolderPanel()
     }
 
@@ -274,6 +297,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fileMenu.addItem(withTitle: "打开文件…", action: #selector(actionOpenFile), keyEquivalent: "o")
         let openFolder = fileMenu.addItem(withTitle: "打开文件夹…", action: #selector(actionOpenFolder), keyEquivalent: "O")
         openFolder.keyEquivalentModifierMask = [.command, .shift]
+        let openRecent = fileMenu.addItem(withTitle: "最近打开…", action: #selector(actionToggleRecentPopover), keyEquivalent: "R")
+        openRecent.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "保存", action: #selector(actionSave), keyEquivalent: "s")
         let saveAs = fileMenu.addItem(withTitle: "另存为…", action: #selector(actionSaveAs), keyEquivalent: "S")

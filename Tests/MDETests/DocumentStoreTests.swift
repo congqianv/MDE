@@ -96,5 +96,32 @@ final class DocumentStoreTests: XCTestCase {
         XCTAssertTrue(html.contains("overflow-wrap: break-word"))
         XCTAssertTrue(html.contains("<title>测试文档</title>"))
     }
+
+    @MainActor
+    func testRecentFilesStoreRecordsDedupsAndFilters() {
+        let suiteName = "mde.test.recent.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let recent = RecentFilesStore(userDefaults: defaults)
+        let urlA = URL(fileURLWithPath: "/tmp/notes/alpha.md")
+        let urlB = URL(fileURLWithPath: "/tmp/docs/beta.md")
+
+        recent.record(urlA)
+        recent.record(urlB)
+        recent.record(urlA) // Should move alpha.md to top without duplicating
+
+        XCTAssertEqual(recent.items.count, 2)
+        XCTAssertEqual(recent.items[0].name, "alpha.md")
+        XCTAssertEqual(recent.items[1].name, "beta.md")
+        XCTAssertEqual(recent.filtered(by: "docs").count, 1)
+        XCTAssertEqual(recent.filtered(by: "docs").first?.name, "beta.md")
+
+        recent.remove(path: urlA.standardizedFileURL.path)
+        XCTAssertEqual(recent.items.count, 1)
+
+        recent.clearAll()
+        XCTAssertTrue(recent.items.isEmpty)
+    }
 }
 #endif

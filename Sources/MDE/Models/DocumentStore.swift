@@ -81,6 +81,12 @@ public enum FormattingCommand: String {
     case link
 }
 
+public enum InitialWindowKind {
+    case recentHome
+    case blankDocument
+    case welcomeGuide
+}
+
 @MainActor
 public final class DocumentStore: ObservableObject {
     private static let themeDefaultsKey = "mde.preferredTheme"
@@ -99,6 +105,15 @@ public final class DocumentStore: ObservableObject {
     @Published public var isSidebarVisible: Bool = false
     @Published public var sidebarTab: SidebarTab = .outline
     @Published public var isHoveringTopZone: Bool = false
+
+    /// When true, this window displays the Recent Files startup screen instead of an editor/reader.
+    @Published public var isShowingRecentHome: Bool = false
+    /// When true, displays the floating Recent Files picker overlay above the current document.
+    @Published public var isRecentPopoverVisible: Bool = false
+
+    /// Measured directly from NSWindow's standard traffic-light buttons so title & controls align perfectly.
+    @Published public var titlebarHeight: CGFloat = 28
+    @Published public var trafficLightClearance: CGFloat = 76
 
     @Published public private(set) var currentFileURL: URL?
     @Published public private(set) var workspaceFolderURL: URL?
@@ -121,11 +136,16 @@ public final class DocumentStore: ObservableObject {
     public var onBaseDirUpdatedAfterSave: ((String, String) -> Void)?
     public var onExportPDFRequested: (() -> Void)?
     public var onNewWindowRequested: (() -> Void)?
+    public var onOpenRecentInNewWindow: ((URL) -> Void)?
 
     public let pendingAssetsDirectory: URL
 
     private var savedBaselineText: String
     private var isShowingWelcomeGuide: Bool = true
+
+    public var isUntouchedLauncherOrGuide: Bool {
+        (isShowingRecentHome || isShowingWelcomeGuide) && currentFileURL == nil && !isDirty
+    }
 
     public var isUntouchedWelcomeGuide: Bool {
         isShowingWelcomeGuide && currentFileURL == nil && !isDirty
@@ -161,7 +181,11 @@ public final class DocumentStore: ObservableObject {
     ```
     """
 
-    public init(blankDocument: Bool = false) {
+    public convenience init(blankDocument: Bool = false) {
+        self.init(initialKind: blankDocument ? .blankDocument : .welcomeGuide)
+    }
+
+    public init(initialKind: InitialWindowKind) {
         if let raw = UserDefaults.standard.string(forKey: Self.themeDefaultsKey),
            let savedTheme = AppTheme(rawValue: raw) {
             self.theme = savedTheme
@@ -175,15 +199,28 @@ public final class DocumentStore: ObservableObject {
             withIntermediateDirectories: true
         )
 
-        if blankDocument {
+        switch initialKind {
+        case .recentHome:
+            self.isShowingRecentHome = true
+            self.isShowingWelcomeGuide = false
+            self.mode = .read
+            self.markdownText = ""
+            self.savedBaselineText = ""
+            self.outlineItems = []
+            self.wordCount = 0
+
+        case .blankDocument:
+            self.isShowingRecentHome = false
             self.isShowingWelcomeGuide = false
             self.mode = .wysiwyg
             self.markdownText = ""
             self.savedBaselineText = ""
             self.outlineItems = []
             self.wordCount = 0
-        } else {
+
+        case .welcomeGuide:
             let initial = Self.welcomeMarkdown
+            self.isShowingRecentHome = false
             self.isShowingWelcomeGuide = true
             self.mode = .read
             self.markdownText = initial
@@ -196,6 +233,9 @@ public final class DocumentStore: ObservableObject {
     public var displayTitle: String {
         if let url = currentFileURL {
             return url.lastPathComponent
+        }
+        if isShowingRecentHome {
+            return "最近打开"
         }
         return isShowingWelcomeGuide ? "MDE 指南" : "未命名.md"
     }
@@ -231,6 +271,33 @@ public final class DocumentStore: ObservableObject {
         } else {
             newDocument()
         }
+    }
+
+    public func toggleRecentPopover() {
+        if isShowingRecentHome { return }
+        isRecentPopoverVisible.toggle()
+    }
+
+    public func requestOpenRecentInNewWindow(_ url: URL) {
+        if let handler = onOpenRecentInNewWindow {
+            handler(url)
+        } else {
+            openURL(url)
+        }
+    }
+
+    public func showWelcomeGuide() {
+        isShowingRecentHome = false
+        isShowingWelcomeGuide = true
+        currentFileURL = nil
+        markdownText = Self.welcomeMarkdown
+        savedBaselineText = Self.welcomeMarkdown
+        outlineItems = Self.extractOutline(from: Self.welcomeMarkdown)
+        wordCount = Self.computeWordCount(for: Self.welcomeMarkdown)
+        mode = .read
+        refreshDirtyFlag()
+        onTitleChanged?(displayTitle)
+        externalContentRevision &+= 1
     }
 
     /// Persists a pasted image either directly to `<docDir>/assets/` (if the document has a file URL)
@@ -370,7 +437,9 @@ public final class DocumentStore: ObservableObject {
     /// Programmatically sets content (primarily for testing and file loading).
     public func replaceContent(_ text: String, fileURL: URL?, resetModeToRead: Bool = true) {
         currentFileURL = fileURL
+        isShowingRecentHome = false
         isShowingWelcomeGuide = false
+        isRecentPopoverVisible = false
         markdownText = text
         savedBaselineText = text
         outlineItems = Self.extractOutline(from: text)
@@ -385,7 +454,7 @@ public final class DocumentStore: ObservableObject {
 
     private func refreshDirtyFlag() {
         let dirty: Bool
-        if isShowingWelcomeGuide {
+        if isShowingRecentHome || isShowingWelcomeGuide {
             dirty = false
         } else if currentFileURL != nil {
             dirty = (markdownText != savedBaselineText)
@@ -474,6 +543,7 @@ public final class DocumentStore: ObservableObject {
                 ?? String(decoding: data, as: UTF8.self)
 
             replaceContent(content, fileURL: url, resetModeToRead: true)
+            RecentFilesStore.shared.record(url)
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
 
             let parentDir = url.deletingLastPathComponent()
@@ -537,6 +607,7 @@ public final class DocumentStore: ObservableObject {
             if contentChangedDuringSave || dirChanged {
                 onBaseDirUpdatedAfterSave?(url.deletingLastPathComponent().path, finalMarkdown)
             }
+            RecentFilesStore.shared.record(url)
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
             if workspaceFolderURL == nil {
                 loadWorkspaceFolder(url.deletingLastPathComponent(), revealSidebar: false)

@@ -33,21 +33,22 @@ struct SidebarDrawerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Space for macOS traffic lights at top-left
-            HStack(spacing: 4) {
-                Spacer(minLength: 68)
+            // Aligned with macOS traffic lights centerline
+            HStack(alignment: .center, spacing: 4) {
+                Color.clear
+                    .frame(width: max(56, store.trafficLightClearance - 10), height: 1)
                 HStack(spacing: 2) {
                     ForEach(SidebarTab.allCases, id: \.self) { tab in
                         Button {
                             store.sidebarTab = tab
                         } label: {
                             Text(tab.label)
-                                .font(.system(size: 11.5, weight: store.sidebarTab == tab ? .medium : .regular))
+                                .font(.system(size: 11, weight: store.sidebarTab == tab ? .medium : .regular))
                                 .foregroundColor(store.sidebarTab == tab ? primaryFg : mutedFg)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 3.5)
+                                .frame(height: 18)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 4.5, style: .continuous)
                                         .fill(store.sidebarTab == tab ? activeBg : Color.clear)
                                 )
                         }
@@ -55,6 +56,7 @@ struct SidebarDrawerView: View {
                     }
                 }
                 .padding(2)
+                .frame(height: 22)
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(pillBg))
 
                 Button {
@@ -63,15 +65,15 @@ struct SidebarDrawerView: View {
                     }
                 } label: {
                     Image(systemName: "sidebar.left")
-                        .font(.system(size: 12))
+                        .font(.system(size: 11.5))
                         .foregroundColor(mutedFg)
-                        .frame(width: 24, height: 24)
+                        .frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
                 .help("隐藏侧边栏 (⌘\\)")
             }
             .padding(.horizontal, 10)
-            .frame(height: 40)
+            .frame(height: store.titlebarHeight)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
