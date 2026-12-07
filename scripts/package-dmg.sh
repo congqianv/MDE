@@ -9,7 +9,7 @@ BUNDLE_ID="com.congqianv.mde"
 VERSION="${MDE_VERSION:-1.0.0}"
 UNIVERSAL=false
 
-for arg in "$@"; do
+for arg in ${1+"$@"}; do
   case "$arg" in
     --universal)
       UNIVERSAL=true
@@ -28,24 +28,33 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources"
 
 echo "==> Building ${APP_NAME} (${VERSION})..."
-EXTRA_FLAGS=(${SWIFT_BUILD_EXTRA_FLAGS:-})
+EXTRA_FLAGS=()
+if [ -n "${SWIFT_BUILD_EXTRA_FLAGS:-}" ]; then
+  # shellcheck disable=SC2206
+  EXTRA_FLAGS=(${SWIFT_BUILD_EXTRA_FLAGS})
+fi
+
 if [ "$UNIVERSAL" = true ]; then
-  swift build -c release --triple arm64-apple-macosx13.0 "${EXTRA_FLAGS[@]}"
-  ARM64_DIR="$(swift build -c release --triple arm64-apple-macosx13.0 --show-bin-path "${EXTRA_FLAGS[@]}")"
-  swift build -c release --triple x86_64-apple-macosx13.0 "${EXTRA_FLAGS[@]}"
-  X64_DIR="$(swift build -c release --triple x86_64-apple-macosx13.0 --show-bin-path "${EXTRA_FLAGS[@]}")"
+  swift build -c release --triple arm64-apple-macosx13.0 ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
+  ARM64_DIR="$(swift build -c release --triple arm64-apple-macosx13.0 --show-bin-path ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"})"
+  swift build -c release --triple x86_64-apple-macosx13.0 ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
+  X64_DIR="$(swift build -c release --triple x86_64-apple-macosx13.0 --show-bin-path ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"})"
   lipo -create -output "$APP_BUNDLE/Contents/MacOS/${APP_NAME}" "${ARM64_DIR}/${APP_NAME}" "${X64_DIR}/${APP_NAME}"
 else
-  swift build -c release "${EXTRA_FLAGS[@]}"
-  BIN_DIR="$(swift build -c release --show-bin-path "${EXTRA_FLAGS[@]}")"
+  swift build -c release ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
+  BIN_DIR="$(swift build -c release --show-bin-path ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"})"
   cp "${BIN_DIR}/${APP_NAME}" "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 fi
 
 chmod +x "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 
 echo "==> Generating Retina AppIcon.icns..."
-SCRIPT_FLAGS=(${SWIFT_SCRIPT_EXTRA_FLAGS:-})
-swift "${SCRIPT_FLAGS[@]}" "$ROOT_DIR/scripts/generate-icon.swift" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+SCRIPT_FLAGS=()
+if [ -n "${SWIFT_SCRIPT_EXTRA_FLAGS:-}" ]; then
+  # shellcheck disable=SC2206
+  SCRIPT_FLAGS=(${SWIFT_SCRIPT_EXTRA_FLAGS})
+fi
+swift ${SCRIPT_FLAGS[@]+"${SCRIPT_FLAGS[@]}"} "$ROOT_DIR/scripts/generate-icon.swift" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
