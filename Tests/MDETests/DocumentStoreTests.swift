@@ -45,5 +45,49 @@ final class DocumentStoreTests: XCTestCase {
         XCTAssertFalse(UpdateService.isVersionNewer(remote: "v1.0.4", than: "1.0.4"))
         XCTAssertFalse(UpdateService.isVersionNewer(remote: "v1.0.3", than: "1.0.4"))
     }
+
+    func testMaterializePendingAndBase64ImagesOnSave() throws {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mde-test-\(UUID().uuidString)", isDirectory: true)
+        let pendingDir = tmpRoot.appendingPathComponent("pending", isDirectory: true)
+        let docDir = tmpRoot.appendingPathComponent("doc", isDirectory: true)
+        try FileManager.default.createDirectory(at: pendingDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: docDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let samplePNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        try samplePNG.write(to: pendingDir.appendingPathComponent("image-pending-1.png"))
+
+        let b64 = samplePNG.base64EncodedString()
+        let rawMD = """
+        # 图片测试
+
+        ![pending](mde-pending://image-pending-1.png)
+
+        ![inline](data:image/png;base64,\(b64))
+        """
+
+        let targetMD = docDir.appendingPathComponent("note.md")
+        let rewritten = DocumentStore.materializePendingImages(
+            in: rawMD,
+            pendingDirectory: pendingDir,
+            targetDocumentURL: targetMD
+        )
+
+        XCTAssertTrue(rewritten.contains("![pending](./assets/image-pending-1.png)"))
+        XCTAssertFalse(rewritten.contains("mde-pending://"))
+        XCTAssertFalse(rewritten.contains("data:image/png;base64,"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: docDir.appendingPathComponent("assets/image-pending-1.png").path))
+    }
+
+    func testPrintHTMLIncludesA4AndConstrainedTables() {
+        let html = EditorHTMLBuilder.buildPrintHTML(
+            bodyHTML: "<div class=\"table-wrap\"><table><tr><td>A</td></tr></table></div>",
+            title: "测试文档"
+        )
+        XCTAssertTrue(html.contains("size: A4"))
+        XCTAssertTrue(html.contains("overflow-wrap: break-word"))
+        XCTAssertTrue(html.contains("<title>测试文档</title>"))
+    }
 }
 #endif

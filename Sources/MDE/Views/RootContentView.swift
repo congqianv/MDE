@@ -115,6 +115,21 @@ struct RootContentView: View {
                 .buttonStyle(.plain)
                 .help("新建文档 (⌘N)")
 
+                Button {
+                    store.requestExportPDF()
+                } label: {
+                    Image(systemName: "arrow.down.doc")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(primaryFg)
+                        .frame(width: 26, height: 25)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(controlGroupBg)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("导出为 PDF (⌘⇧E)")
+
                 HStack(spacing: 2) {
                     ForEach(EditorMode.allCases, id: \.self) { item in
                         let active = (store.mode == item)

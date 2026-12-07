@@ -1,7 +1,12 @@
 import Foundation
 
 public enum EditorHTMLBuilder {
-    public static func buildHTML(initialTheme: AppTheme, initialMode: EditorMode) -> String {
+    public static func buildHTML(
+        initialTheme: AppTheme,
+        initialMode: EditorMode,
+        pendingDirPath: String
+    ) -> String {
+        let escapedPendingDir = jsonStringLiteral(pendingDirPath)
         return #"""
 <!DOCTYPE html>
 <html lang="zh-CN" data-theme="\#(initialTheme.rawValue)">
@@ -86,6 +91,7 @@ public enum EditorHTMLBuilder {
   .pane-scroll {
     width: 100%;
     height: 100%;
+    min-width: 0;
     overflow-y: auto;
     overflow-x: hidden;
   }
@@ -96,10 +102,12 @@ public enum EditorHTMLBuilder {
 
   /* Centered Zen Typography for Pure Read & Typora-style Live WYSIWYG */
   .md-prose {
-    max-width: 720px;
+    width: 100%;
+    max-width: 760px;
     margin: 0 auto;
     padding: 20px 42px 96px 42px;
     word-wrap: break-word;
+    overflow-wrap: break-word;
   }
 
   #wysiwyg-editor {
@@ -217,6 +225,7 @@ public enum EditorHTMLBuilder {
     border: 1px solid var(--border);
     border-radius: 8px;
     overflow-x: auto;
+    max-width: 100%;
     line-height: 1.55;
   }
   .md-prose pre code {
@@ -265,17 +274,35 @@ public enum EditorHTMLBuilder {
     margin: 1.8em 0;
   }
 
+  /* Constrained responsive table container: wraps cell text cleanly AND scrolls horizontally if many columns */
+  .md-prose .table-wrap {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    margin: 1.1em 0;
+    -webkit-overflow-scrolling: touch;
+  }
   .md-prose table {
     width: 100%;
+    max-width: 100%;
     border-collapse: collapse;
-    margin: 1.1em 0;
+    margin: 0;
     font-size: 14px;
+    table-layout: auto;
   }
   .md-prose th, .md-prose td {
     border: 1px solid var(--border);
-    padding: 8px 12px;
+    padding: 8px 11px;
     text-align: left;
-    min-width: 48px;
+    min-width: 56px;
+    max-width: 360px;
+    overflow-wrap: break-word;
+    word-break: break-word;
+    vertical-align: top;
+  }
+  .md-prose th code, .md-prose td code {
+    white-space: pre-wrap;
+    word-break: break-all;
   }
   .md-prose th {
     background: var(--code-bg);
@@ -289,18 +316,21 @@ public enum EditorHTMLBuilder {
     max-width: 100%;
     border-radius: 6px;
     height: auto;
+    display: inline-block;
+    margin: 4px 0;
   }
 
-  /* Mode 3: Split Source + Live Preview */
+  /* Mode 3: Split Source + Live Preview (minmax(0,1fr) prevents wide tables from pushing grid panes!) */
   #split-container {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     width: 100%;
     height: 100%;
   }
 
   #source-pane {
     height: 100%;
+    min-width: 0;
     border-right: 1px solid var(--border);
     display: flex;
     flex-direction: column;
@@ -323,7 +353,7 @@ public enum EditorHTMLBuilder {
 
   #split-preview-scroll .md-prose {
     max-width: none;
-    padding: 20px 30px 72px 30px;
+    padding: 20px 28px 72px 28px;
   }
 </style>
 </head>
@@ -356,7 +386,8 @@ public enum EditorHTMLBuilder {
 
   let currentMarkdown = "";
   let currentMode = "\#(initialMode.rawValue)";
-  let baseDirHref = "";
+  let baseDirPath = "";
+  const pendingDirPath = \#(escapedPendingDir);
   let isApplyingExternal = false;
   let imeComposing = false;
   let wysiwygDebounce = null;
@@ -384,14 +415,57 @@ public enum EditorHTMLBuilder {
       .replace(/"/g, "&quot;");
   }
 
+  function normalizePosixPath(baseDir, relPath) {
+    const cleanBase = baseDir.replace(/\/+$/, "");
+    const parts = (cleanBase + "/" + relPath).split("/");
+    const resolved = [];
+    for (const part of parts) {
+      if (part === "" || part === ".") continue;
+      if (part === "..") {
+        resolved.pop();
+      } else {
+        resolved.push(part);
+      }
+    }
+    return "/" + resolved.join("/");
+  }
+
+  function toMdeLocalUrl(absPath) {
+    return "mde-local://file?path=" + encodeURIComponent(absPath);
+  }
+
   function resolveUrl(src) {
     if (!src) return "";
-    if (/^(https?:|data:|mailto:|file:|#)/i.test(src)) return src;
-    if (baseDirHref) {
-      const clean = src.replace(/^\.\//, "");
-      return baseDirHref + clean;
+    let cleaned = String(src).trim();
+    if (cleaned.startsWith("<") && cleaned.endsWith(">")) {
+      cleaned = cleaned.slice(1, -1);
     }
-    return src;
+    if (/^(https?:|data:|mailto:|mde-local:|#)/i.test(cleaned)) {
+      return cleaned;
+    }
+    if (cleaned.startsWith("mde-pending://")) {
+      const fname = cleaned.slice("mde-pending://".length);
+      if (pendingDirPath) {
+        return toMdeLocalUrl(normalizePosixPath(pendingDirPath, fname));
+      }
+      return cleaned;
+    }
+    if (cleaned.startsWith("file://")) {
+      try {
+        return toMdeLocalUrl(decodeURIComponent(cleaned.slice("file://".length)));
+      } catch (_) {
+        return toMdeLocalUrl(cleaned.slice("file://".length));
+      }
+    }
+    if (cleaned.startsWith("/")) {
+      return toMdeLocalUrl(cleaned);
+    }
+    if (baseDirPath) {
+      let decodedRel = cleaned;
+      try { decodedRel = decodeURIComponent(cleaned); } catch (_) {}
+      return toMdeLocalUrl(normalizePosixPath(baseDirPath, decodedRel));
+    }
+    return cleaned;
   }
 
   function highlightCode(raw, lang) {
@@ -418,9 +492,11 @@ public enum EditorHTMLBuilder {
       return "\u0000CODE" + idx + "\u0000";
     });
 
-    working = working.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, function(_, alt, rawSrc) {
+    // Images: supports ![alt](path), ![alt](<path with spaces>), and optional title
+    working = working.replace(/!\[([^\]]*)\]\((?:&lt;([^&]+)&gt;|([^)\s]+))(?:\s+&quot;[^&]*&quot;)?\)/g, function(_, alt, angleSrc, plainSrc) {
+      const rawSrc = angleSrc || plainSrc || "";
       const resolved = resolveUrl(rawSrc);
-      return '<img src="' + resolved + '" data-raw-src="' + rawSrc + '" alt="' + alt + '" />';
+      return '<img src="' + escapeHTML(resolved) + '" data-raw-src="' + escapeHTML(rawSrc) + '" alt="' + alt + '" />';
     });
 
     working = working.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function(_, label, href) {
@@ -506,7 +582,7 @@ public enum EditorHTMLBuilder {
         continue;
       }
 
-      // 4. GFM Table
+      // 4. GFM Table (wrapped in .table-wrap so wide tables never overflow or clip right content)
       if (line.includes("|") && i + 1 < lines.length && isTableDivider(lines[i + 1])) {
         const headers = splitTableRow(line);
         const aligns = splitTableRow(lines[i + 1]).map(c => {
@@ -515,7 +591,7 @@ public enum EditorHTMLBuilder {
           return "left";
         });
         i += 2;
-        let tbl = "<table><thead><tr>";
+        let tbl = '<div class="table-wrap"><table><thead><tr>';
         headers.forEach((h, idx) => {
           const al = aligns[idx] || "left";
           tbl += '<th style="text-align:' + al + '" data-align="' + al + '">' + parseInline(h) + "</th>";
@@ -531,7 +607,7 @@ public enum EditorHTMLBuilder {
           tbl += "</tr>";
           i++;
         }
-        tbl += "</tbody></table>";
+        tbl += "</tbody></table></div>";
         out.push(tbl);
         continue;
       }
@@ -615,9 +691,10 @@ public enum EditorHTMLBuilder {
       return "`" + node.textContent.replace(/\u200B/g, "") + "`";
     }
     if (tag === "IMG") {
-      const alt = node.getAttribute("alt") || "";
+      const alt = node.getAttribute("alt") || "image";
       const src = node.getAttribute("data-raw-src") || node.getAttribute("src") || "";
-      return "![" + alt + "](" + src + ")";
+      if (!src) return "";
+      return /\s/.test(src) ? "![" + alt + "](<" + src + ">)" : "![" + alt + "](" + src + ")";
     }
     if (tag === "A") {
       const href = node.getAttribute("data-raw-href") || node.getAttribute("href") || "";
@@ -649,6 +726,11 @@ public enum EditorHTMLBuilder {
     if (node.nodeType !== Node.ELEMENT_NODE) return null;
 
     const tag = node.tagName.toUpperCase();
+
+    // Critical fix: top-level <img> inside #wysiwyg-editor must serialize itself, NOT its empty children!
+    if (tag === "IMG") {
+      return serializeInline(node) || null;
+    }
 
     if (/^H[1-6]$/.test(tag)) {
       const lvl = Number(tag.charAt(1));
@@ -740,7 +822,7 @@ public enum EditorHTMLBuilder {
       return content.length > 0 ? content : null;
     }
 
-    const fallback = serializeInlineChildren(node).trim();
+    const fallback = serializeInline(node).trim();
     return fallback.length > 0 ? fallback : null;
   }
 
@@ -755,8 +837,6 @@ public enum EditorHTMLBuilder {
     return blocks.join("\n\n");
   }
 
-  // Ensure empty WYSIWYG editor always contains a real <p><br></p> block on line 1
-  // so Typora-style live Markdown triggers work immediately in brand-new documents!
   function ensureWysiwygRootBlock() {
     if (!wysiwygEditor.firstChild) {
       const p = document.createElement("p");
@@ -773,9 +853,14 @@ public enum EditorHTMLBuilder {
       wysiwygEditor.appendChild(p);
       placeCaretAtEnd(p);
     }
-    // Always keep an accessible trailing paragraph after terminal <pre> or <table>
     const last = wysiwygEditor.lastElementChild;
-    if (last && (last.tagName === "PRE" || last.tagName === "TABLE" || last.tagName === "HR")) {
+    if (
+      last &&
+      (last.tagName === "PRE" ||
+        last.tagName === "TABLE" ||
+        last.tagName === "HR" ||
+        last.classList.contains("table-wrap"))
+    ) {
       const tail = document.createElement("p");
       tail.innerHTML = "<br>";
       wysiwygEditor.appendChild(tail);
@@ -784,7 +869,8 @@ public enum EditorHTMLBuilder {
   }
 
   function updateEmptyPlaceholderState() {
-    const isEmpty = !currentMarkdown || currentMarkdown.trim().length === 0;
+    const hasImg = !!wysiwygEditor.querySelector("img");
+    const isEmpty = !hasImg && (!currentMarkdown || currentMarkdown.trim().length === 0);
     if (isEmpty && wysiwygEditor.children.length <= 1 && wysiwygEditor.textContent.replace(/\u200B/g, "").trim() === "") {
       wysiwygEditor.setAttribute("data-empty", "true");
     } else {
@@ -849,7 +935,6 @@ public enum EditorHTMLBuilder {
     sel.addRange(range);
   }
 
-  // Normalize bare text node directly under #wysiwyg-editor into a <p> and return current block
   function getActiveEditableBlock() {
     const sel = window.getSelection();
     if (!sel || !sel.isCollapsed || !sel.anchorNode) return null;
@@ -894,7 +979,6 @@ public enum EditorHTMLBuilder {
     return { li, sp };
   }
 
-  // 1. Typora-style Block-Level Live Triggers on Space / Enter
   function tryApplyBlockPrefixOnKeydown(e) {
     const sel = window.getSelection();
     if (!sel || !sel.isCollapsed || !sel.anchorNode) return false;
@@ -904,7 +988,6 @@ public enum EditorHTMLBuilder {
 
     const anchor = sel.anchorNode;
     if (anchor.nodeType !== Node.TEXT_NODE) return false;
-    // Ensure anchor is at the start of the block (no preceding sibling elements with text)
     if (anchor !== block.firstChild) {
       let prev = anchor.previousSibling;
       while (prev) {
@@ -917,7 +1000,6 @@ public enum EditorHTMLBuilder {
     const restText = anchor.nodeValue.slice(sel.anchorOffset);
 
     if (e.key === " ") {
-      // Heading: # .. ###### + Space
       const hMatch = textBefore.match(/^(#{1,6})$/);
       if (hMatch) {
         e.preventDefault();
@@ -931,7 +1013,6 @@ public enum EditorHTMLBuilder {
         return true;
       }
 
-      // Blockquote: > + Space
       if (textBefore === ">") {
         e.preventDefault();
         const bq = document.createElement("blockquote");
@@ -946,7 +1027,6 @@ public enum EditorHTMLBuilder {
         return true;
       }
 
-      // Task List: - [ ] / [ ] / [] / - [x] + Space
       const taskPrefix = textBefore.match(/^(?:[-*+]\s+)?\[([ xX]?)\]$/);
       if (taskPrefix) {
         e.preventDefault();
@@ -960,7 +1040,6 @@ public enum EditorHTMLBuilder {
         return true;
       }
 
-      // Unordered List: - / * / + + Space
       if (textBefore === "-" || textBefore === "*" || textBefore === "+") {
         e.preventDefault();
         const ul = document.createElement("ul");
@@ -975,7 +1054,6 @@ public enum EditorHTMLBuilder {
         return true;
       }
 
-      // Ordered List: 1. + Space
       const olMatch = textBefore.match(/^(\d+)\.$/);
       if (olMatch) {
         e.preventDefault();
@@ -996,7 +1074,6 @@ public enum EditorHTMLBuilder {
     if (e.key === "Enter") {
       const fullLine = block.textContent.replace(/\u200B/g, "").trim();
 
-      // Fenced Code Block: ```lang + Enter
       const fence = fullLine.match(/^(?:```|~~~)\s*([a-zA-Z0-9_+-]*)$/);
       if (fence) {
         e.preventDefault();
@@ -1012,7 +1089,6 @@ public enum EditorHTMLBuilder {
         return true;
       }
 
-      // Horizontal Rule: --- / *** / ___ + Enter
       if (/^(?:---|___|\*\*\*)$/.test(fullLine)) {
         e.preventDefault();
         const hr = document.createElement("hr");
@@ -1025,11 +1101,12 @@ public enum EditorHTMLBuilder {
         return true;
       }
 
-      // Quick GFM Table: | 列1 | 列2 | + Enter
       if (/^\|.+\|$/.test(fullLine)) {
         const cols = splitTableRow(fullLine).filter((c, i, arr) => !(arr.length === 1 && c === ""));
         if (cols.length >= 1) {
           e.preventDefault();
+          const wrap = document.createElement("div");
+          wrap.className = "table-wrap";
           const table = document.createElement("table");
           const thead = document.createElement("thead");
           const trHead = document.createElement("tr");
@@ -1054,7 +1131,8 @@ public enum EditorHTMLBuilder {
           tbody.appendChild(trBody);
           table.appendChild(thead);
           table.appendChild(tbody);
-          block.replaceWith(table);
+          wrap.appendChild(table);
+          block.replaceWith(wrap);
           ensureWysiwygRootBlock();
           if (firstTd) placeCaretAtStart(firstTd);
           scheduleWysiwygSync();
@@ -1066,7 +1144,6 @@ public enum EditorHTMLBuilder {
     return false;
   }
 
-  // Fallback block check on input (e.g. after Chinese IME space or full-line typing)
   function tryApplyBlockPatternOnInput() {
     const block = getActiveEditableBlock();
     if (!block || !/^(P|DIV)$/.test(block.tagName)) return false;
@@ -1082,7 +1159,6 @@ public enum EditorHTMLBuilder {
     return false;
   }
 
-  // 2. Typora-style Inline Live Markdown Conversion (**bold**, *italic*, `code`, ~~del~~, [link](url), ![img](url))
   function tryApplyInlineMarkdown() {
     const sel = window.getSelection();
     if (!sel || !sel.isCollapsed || !sel.anchorNode) return false;
@@ -1097,7 +1173,6 @@ public enum EditorHTMLBuilder {
     const after = node.nodeValue.slice(offset);
 
     const rules = [
-      // Inline code: `code`
       {
         regex: /`([^`\n]+)`$/,
         build: (m) => {
@@ -1106,18 +1181,16 @@ public enum EditorHTMLBuilder {
           return { el, prefixKeep: "" };
         }
       },
-      // Image: ![alt](url)
       {
         regex: /!\[([^\]]*)\]\(([^)\s]+)\)$/,
         build: (m) => {
           const el = document.createElement("img");
-          el.setAttribute("alt", m[1]);
+          el.setAttribute("alt", m[1] || "image");
           el.setAttribute("data-raw-src", m[2]);
           el.setAttribute("src", resolveUrl(m[2]));
           return { el, prefixKeep: "" };
         }
       },
-      // Link: [label](url)
       {
         regex: /(^|[^!])\[([^\]]+)\]\(([^)\s]+)\)$/,
         build: (m) => {
@@ -1128,7 +1201,6 @@ public enum EditorHTMLBuilder {
           return { el, prefixKeep: m[1] || "" };
         }
       },
-      // Bold + Italic: ***text***
       {
         regex: /\*\*\*([^*\n]+)\*\*\*$/,
         build: (m) => {
@@ -1139,7 +1211,6 @@ public enum EditorHTMLBuilder {
           return { el: strong, prefixKeep: "" };
         }
       },
-      // Bold: **text** (guarded so ***text** doesn't fire early)
       {
         regex: /(^|[^*])\*\*([^*\n]+)\*\*$/,
         build: (m) => {
@@ -1148,7 +1219,6 @@ public enum EditorHTMLBuilder {
           return { el, prefixKeep: m[1] || "" };
         }
       },
-      // Bold: __text__
       {
         regex: /(^|[^_])__([^_\n]+)__$/,
         build: (m) => {
@@ -1157,7 +1227,6 @@ public enum EditorHTMLBuilder {
           return { el, prefixKeep: m[1] || "" };
         }
       },
-      // Strikethrough: ~~text~~
       {
         regex: /~~([^~\n]+)~~$/,
         build: (m) => {
@@ -1166,7 +1235,6 @@ public enum EditorHTMLBuilder {
           return { el, prefixKeep: "" };
         }
       },
-      // Italic: *text* (guarded so **text* doesn't fire early!)
       {
         regex: /(^|[^*])\*([^*\n]+)\*$/,
         build: (m) => {
@@ -1190,7 +1258,6 @@ public enum EditorHTMLBuilder {
         }
         frag.appendChild(el);
 
-        // Place a zero-width space outside the formatted inline tag so subsequent typing isn't trapped inside it
         const tailStr = "\u200B" + after;
         const tailNode = document.createTextNode(tailStr);
         frag.appendChild(tailNode);
@@ -1204,18 +1271,23 @@ public enum EditorHTMLBuilder {
     return false;
   }
 
+  function flushWysiwygToSwiftNow() {
+    if (wysiwygDebounce) {
+      clearTimeout(wysiwygDebounce);
+      wysiwygDebounce = null;
+    }
+    currentMarkdown = serializeBlocks(wysiwygEditor).replace(/\u200B/g, "");
+    updateEmptyPlaceholderState();
+    postToSwift({ type: "contentChanged", markdown: currentMarkdown });
+  }
+
   function scheduleWysiwygSync() {
     if (isApplyingExternal) return;
     updateEmptyPlaceholderState();
     if (wysiwygDebounce) clearTimeout(wysiwygDebounce);
-    wysiwygDebounce = setTimeout(() => {
-      currentMarkdown = serializeBlocks(wysiwygEditor).replace(/\u200B/g, "");
-      updateEmptyPlaceholderState();
-      postToSwift({ type: "contentChanged", markdown: currentMarkdown });
-    }, 60);
+    wysiwygDebounce = setTimeout(flushWysiwygToSwiftNow, 60);
   }
 
-  // IME Composition guards (crucial for macOS Chinese Pinyin input)
   wysiwygEditor.addEventListener("compositionstart", function() {
     imeComposing = true;
   });
@@ -1235,7 +1307,6 @@ public enum EditorHTMLBuilder {
       ? (sel.anchorNode.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode.parentElement)
       : null;
 
-    // A. Inside Fenced Code Block (<pre>)
     const pre = anchorEl ? anchorEl.closest("pre") : null;
     if (pre) {
       if (e.key === "Tab") {
@@ -1247,7 +1318,6 @@ public enum EditorHTMLBuilder {
       if (e.key === "Enter") {
         e.preventDefault();
         if (e.metaKey) {
-          // ⌘+Enter jumps out of code block into a clean paragraph below
           let next = pre.nextElementSibling;
           if (!next || next.tagName !== "P") {
             next = document.createElement("p");
@@ -1264,16 +1334,18 @@ public enum EditorHTMLBuilder {
       return;
     }
 
-    // B. Inside Table (<th> / <td>)
     const cell = anchorEl ? anchorEl.closest("th, td") : null;
     if (cell) {
       const table = cell.closest("table");
+      const tableContainer = (table && table.parentElement && table.parentElement.classList.contains("table-wrap"))
+        ? table.parentElement
+        : table;
+
       if (e.key === "Tab" && table) {
         e.preventDefault();
         const cells = Array.from(table.querySelectorAll("th, td"));
         const idx = cells.indexOf(cell);
         if (!e.shiftKey && idx === cells.length - 1) {
-          // Append a new row automatically at end of table
           const colCount = table.querySelectorAll("thead th, tr:first-child th, tr:first-child td").length;
           const tbody = table.querySelector("tbody") || table;
           const tr = document.createElement("tr");
@@ -1293,18 +1365,17 @@ public enum EditorHTMLBuilder {
         scheduleWysiwygSync();
         return;
       }
-      if (e.key === "Enter" && table) {
+      if (e.key === "Enter" && table && tableContainer) {
         e.preventDefault();
         if (e.metaKey) {
-          let next = table.nextElementSibling;
+          let next = tableContainer.nextElementSibling;
           if (!next || next.tagName !== "P") {
             next = document.createElement("p");
             next.innerHTML = "<br>";
-            table.insertAdjacentElement("afterend", next);
+            tableContainer.insertAdjacentElement("afterend", next);
           }
           placeCaretAtStart(next);
         } else {
-          // Move down or insert new row
           const colCount = table.querySelectorAll("thead th").length || cell.parentElement.children.length;
           const colIdx = Array.from(cell.parentElement.children).indexOf(cell);
           const nextRow = cell.parentElement.nextElementSibling;
@@ -1329,14 +1400,12 @@ public enum EditorHTMLBuilder {
       }
     }
 
-    // C. Inside Task List Item (<li class="task-list-item">)
     const taskLi = anchorEl ? anchorEl.closest("li.task-list-item") : null;
     if (taskLi && e.key === "Enter") {
       e.preventDefault();
       const span = taskLi.querySelector("span");
       const txt = (span ? span.textContent : taskLi.textContent).replace(/\u200B/g, "").trim();
       if (!txt) {
-        // Empty task item + Enter -> exit task list into normal paragraph
         const ul = taskLi.parentElement;
         const p = document.createElement("p");
         p.innerHTML = "<br>";
@@ -1353,7 +1422,6 @@ public enum EditorHTMLBuilder {
       return;
     }
 
-    // D. Inside Heading (<h1>..<h6>): Enter creates clean <p> on next line; Backspace at start reverts to <p>
     const heading = anchorEl ? anchorEl.closest("h1, h2, h3, h4, h5, h6") : null;
     if (heading && sel && sel.isCollapsed) {
       if (e.key === "Enter") {
@@ -1386,7 +1454,6 @@ public enum EditorHTMLBuilder {
       }
     }
 
-    // E. Inside Blockquote: Enter on empty paragraph exits blockquote
     const bq = anchorEl ? anchorEl.closest("blockquote") : null;
     if (bq && e.key === "Enter") {
       const pInBq = anchorEl.closest("p, div");
@@ -1403,7 +1470,6 @@ public enum EditorHTMLBuilder {
       }
     }
 
-    // F. Block Markdown prefix shortcuts (# , > , - , 1. , - [ ] , ```, ---, | table |)
     tryApplyBlockPrefixOnKeydown(e);
   });
 
@@ -1416,8 +1482,39 @@ public enum EditorHTMLBuilder {
     scheduleWysiwygSync();
   });
 
-  // Smart Markdown Paste: pasting raw Markdown text into WYSIWYG renders blocks & inline formats immediately
+  // Handle pasted images from WebKit clipboardData (backup to native NSPasteboard hook)
+  function tryHandleClipboardImagePaste(e) {
+    if (!e.clipboardData) return false;
+    const files = Array.from(e.clipboardData.files || []);
+    let imgFile = files.find(f => f.type && f.type.startsWith("image/"));
+    if (!imgFile && e.clipboardData.items) {
+      for (const item of Array.from(e.clipboardData.items)) {
+        if (item.kind === "file" && item.type && item.type.startsWith("image/")) {
+          imgFile = item.getAsFile();
+          break;
+        }
+      }
+    }
+    if (!imgFile) return false;
+
+    e.preventDefault();
+    const reader = new FileReader();
+    reader.onload = function() {
+      const result = String(reader.result || "");
+      const commaIdx = result.indexOf(",");
+      if (commaIdx > 0) {
+        const b64 = result.slice(commaIdx + 1);
+        const ext = (imgFile.type.split("/")[1] || "png").replace("jpeg", "jpg");
+        postToSwift({ type: "savePastedImage", base64: b64, ext: ext });
+      }
+    };
+    reader.readAsDataURL(imgFile);
+    return true;
+  }
+
   wysiwygEditor.addEventListener("paste", function(e) {
+    if (tryHandleClipboardImagePaste(e)) return;
+
     const sel = window.getSelection();
     const anchorEl = sel && sel.anchorNode
       ? (sel.anchorNode.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode.parentElement)
@@ -1450,7 +1547,10 @@ public enum EditorHTMLBuilder {
     }
   });
 
-  // Source textarea events (Split mode)
+  sourceTextarea.addEventListener("paste", function(e) {
+    tryHandleClipboardImagePaste(e);
+  });
+
   sourceTextarea.addEventListener("input", function() {
     if (isApplyingExternal) return;
     currentMarkdown = sourceTextarea.value;
@@ -1499,9 +1599,9 @@ public enum EditorHTMLBuilder {
 
   // Public API invoked by Swift
   window.MDE = {
-    setDocument: function(md, baseHref) {
+    setDocument: function(md, baseDir) {
       isApplyingExternal = true;
-      baseDirHref = baseHref || "";
+      baseDirPath = baseDir || "";
       currentMarkdown = md || "";
       renderAllViewsFromMarkdown();
       readScroll.scrollTop = 0;
@@ -1516,6 +1616,22 @@ public enum EditorHTMLBuilder {
           placeCaretAtStart(firstP);
         }
       }
+    },
+    setBaseDir: function(baseDir, updatedMd) {
+      // Called seamlessly after saving a new doc so images stay visible without losing scroll/focus
+      isApplyingExternal = true;
+      baseDirPath = baseDir || "";
+      if (typeof updatedMd === "string") {
+        currentMarkdown = updatedMd;
+      }
+      const prevReadScroll = readScroll.scrollTop;
+      const prevWysScroll = wysiwygScroll.scrollTop;
+      const prevSrcScroll = sourceTextarea.scrollTop;
+      renderAllViewsFromMarkdown();
+      readScroll.scrollTop = prevReadScroll;
+      wysiwygScroll.scrollTop = prevWysScroll;
+      sourceTextarea.scrollTop = prevSrcScroll;
+      isApplyingExternal = false;
     },
     setTheme: function(theme) {
       document.documentElement.setAttribute("data-theme", theme);
@@ -1537,6 +1653,61 @@ public enum EditorHTMLBuilder {
       } else if (mode === "split") {
         sourceTextarea.focus();
       }
+    },
+    insertPastedImage: function(markdownPath, displayUrl, altText) {
+      const alt = altText || "image";
+      if (currentMode === "split") {
+        const mdSnippet = "![" + alt + "](" + markdownPath + ")\n";
+        const start = sourceTextarea.selectionStart;
+        const end = sourceTextarea.selectionEnd;
+        sourceTextarea.setRangeText(mdSnippet, start, end, "end");
+        sourceTextarea.focus();
+        currentMarkdown = sourceTextarea.value;
+        splitPreview.innerHTML = parseMarkdown(currentMarkdown, true);
+        postToSwift({ type: "contentChanged", markdown: currentMarkdown });
+        return;
+      }
+
+      if (currentMode === "read") {
+        return;
+      }
+
+      wysiwygEditor.focus();
+      ensureWysiwygRootBlock();
+
+      const img = document.createElement("img");
+      img.setAttribute("src", displayUrl || resolveUrl(markdownPath));
+      img.setAttribute("data-raw-src", markdownPath);
+      img.setAttribute("alt", alt);
+
+      const imgPara = document.createElement("p");
+      imgPara.appendChild(img);
+
+      const nextPara = document.createElement("p");
+      nextPara.innerHTML = "<br>";
+
+      const sel = window.getSelection();
+      const activeBlock = getActiveEditableBlock();
+      if (activeBlock && activeBlock.parentElement === wysiwygEditor) {
+        const isBlank = activeBlock.textContent.replace(/\u200B/g, "").trim() === "" && !activeBlock.querySelector("img");
+        if (isBlank) {
+          activeBlock.replaceWith(imgPara);
+        } else {
+          activeBlock.insertAdjacentElement("afterend", imgPara);
+        }
+      } else if (sel && sel.rangeCount > 0 && wysiwygEditor.contains(sel.anchorNode)) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        range.insertNode(img);
+        flushWysiwygToSwiftNow();
+        return;
+      } else {
+        wysiwygEditor.appendChild(imgPara);
+      }
+
+      imgPara.insertAdjacentElement("afterend", nextPara);
+      placeCaretAtStart(nextPara);
+      flushWysiwygToSwiftNow();
     },
     scrollToHeading: function(idx) {
       const activeContainer =
@@ -1570,6 +1741,17 @@ public enum EditorHTMLBuilder {
         }
         scheduleWysiwygSync();
       }
+    },
+    flushPendingSync: function() {
+      if (currentMode === "wysiwyg") {
+        currentMarkdown = serializeBlocks(wysiwygEditor).replace(/\u200B/g, "");
+      } else if (currentMode === "split") {
+        currentMarkdown = sourceTextarea.value;
+      }
+      return currentMarkdown;
+    },
+    renderPrintBody: function() {
+      return parseMarkdown(currentMarkdown, true);
     }
   };
 
@@ -1580,5 +1762,158 @@ public enum EditorHTMLBuilder {
 </body>
 </html>
 """#
+    }
+
+    /// Generates a standalone, crisp white-paper A4 print HTML document for PDF export.
+    public static func buildPrintHTML(bodyHTML: String, title: String) -> String {
+        let safeTitle = title
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+
+        return """
+        <!DOCTYPE html>
+        <html lang="zh-CN">
+        <head>
+        <meta charset="UTF-8" />
+        <title>\(safeTitle)</title>
+        <style>
+          @page {
+            size: A4;
+            margin: 14mm 14mm;
+          }
+          * { box-sizing: border-box; }
+          html, body {
+            margin: 0;
+            padding: 0;
+            background: #ffffff;
+            color: #1f2328;
+            font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "SF Pro Text", sans-serif;
+            font-size: 13.5px;
+            line-height: 1.72;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          .print-root {
+            width: 100%;
+            max-width: 100%;
+            padding: 0;
+            word-wrap: break-word;
+            overflow-wrap: break-word;
+          }
+          h1, h2, h3, h4, h5, h6 {
+            color: #111827;
+            font-weight: 650;
+            line-height: 1.35;
+            margin-top: 1.4em;
+            margin-bottom: 0.55em;
+            break-after: avoid;
+            page-break-after: avoid;
+          }
+          .print-root > :first-child { margin-top: 0 !important; }
+          h1 { font-size: 1.85em; padding-bottom: 0.22em; border-bottom: 1px solid #e5e7eb; }
+          h2 { font-size: 1.4em; padding-bottom: 0.16em; border-bottom: 1px solid #e5e7eb; }
+          h3 { font-size: 1.18em; }
+          h4 { font-size: 1.04em; }
+          p { margin: 0.65em 0; }
+          a { color: #0969da; text-decoration: none; }
+          blockquote {
+            margin: 0.9em 0;
+            padding: 0.2em 0.95em;
+            color: #57606a;
+            border-left: 3px solid #d0d7de;
+            break-inside: avoid;
+            page-break-inside: avoid;
+          }
+          ul, ol { margin: 0.65em 0; padding-left: 1.6em; }
+          li { margin: 0.25em 0; }
+          li.task-list-item {
+            list-style: none;
+            margin-left: -1.3em;
+            display: flex;
+            align-items: baseline;
+            gap: 0.45em;
+          }
+          code {
+            font-family: "SF Mono", ui-monospace, Menlo, Monaco, monospace;
+            font-size: 0.86em;
+            background: #f5f6f8;
+            border: 1px solid #e5e7eb;
+            padding: 0.1em 0.35em;
+            border-radius: 4px;
+          }
+          pre {
+            margin: 0.95em 0;
+            padding: 11px 14px;
+            background: #f5f6f8;
+            border: 1px solid #e5e7eb;
+            border-radius: 6px;
+            white-space: pre-wrap;
+            word-break: break-word;
+            line-height: 1.5;
+            break-inside: avoid;
+            page-break-inside: avoid;
+          }
+          pre code {
+            background: transparent;
+            border: none;
+            padding: 0;
+            font-size: 12px;
+            white-space: pre-wrap;
+            word-break: break-word;
+          }
+          .tok-kw { color: #cf222e; }
+          .tok-str { color: #0a3069; }
+          .tok-cmt { color: #6e7781; font-style: italic; }
+          .tok-num { color: #0550ae; }
+          hr { border: none; border-top: 1px solid #e5e7eb; margin: 1.4em 0; }
+          .table-wrap {
+            width: 100%;
+            max-width: 100%;
+            margin: 0.95em 0;
+            overflow: visible;
+          }
+          table {
+            width: 100%;
+            max-width: 100%;
+            border-collapse: collapse;
+            font-size: 12.5px;
+            table-layout: auto;
+          }
+          thead { display: table-header-group; }
+          tr { break-inside: avoid; page-break-inside: avoid; }
+          th, td {
+            border: 1px solid #d8dee4;
+            padding: 6px 9px;
+            text-align: left;
+            overflow-wrap: break-word;
+            word-break: break-word;
+            vertical-align: top;
+          }
+          th code, td code { white-space: pre-wrap; word-break: break-all; }
+          th { background: #f5f6f8; font-weight: 600; }
+          tr:nth-child(even) td { background: #fafbfc; }
+          img {
+            max-width: 100%;
+            height: auto;
+            border-radius: 4px;
+            break-inside: avoid;
+            page-break-inside: avoid;
+          }
+        </style>
+        </head>
+        <body>
+          <article class="print-root">\(bodyHTML)</article>
+        </body>
+        </html>
+        """
+    }
+
+    private static func jsonStringLiteral(_ value: String) -> String {
+        if let data = try? JSONEncoder().encode(value),
+           let str = String(data: data, encoding: .utf8) {
+            return str
+        }
+        return "\"\""
     }
 }

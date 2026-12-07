@@ -116,6 +116,11 @@ public final class DocumentStore: ObservableObject {
     public var onDirtyStateChanged: ((Bool) -> Void)?
     public var onScrollToHeadingRequested: ((Int) -> Void)?
     public var onFormattingCommandRequested: ((FormattingCommand) -> Void)?
+    public var onInsertImageRequested: ((String, String, String) -> Void)?
+    public var onBaseDirUpdatedAfterSave: ((String, String) -> Void)?
+    public var onExportPDFRequested: (() -> Void)?
+
+    public let pendingAssetsDirectory: URL
 
     private var savedBaselineText: String
     private var isShowingWelcomeGuide: Bool = true
@@ -158,6 +163,12 @@ public final class DocumentStore: ObservableObject {
             self.theme = .dark
         }
         let initial = Self.welcomeMarkdown
+        self.pendingAssetsDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mde-pending-assets", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: self.pendingAssetsDirectory,
+            withIntermediateDirectories: true
+        )
         self.markdownText = initial
         self.savedBaselineText = initial
         self.outlineItems = Self.extractOutline(from: initial)
@@ -190,6 +201,131 @@ public final class DocumentStore: ObservableObject {
     public func triggerFormatting(_ command: FormattingCommand) {
         if mode == .read { return }
         onFormattingCommandRequested?(command)
+    }
+
+    public func requestExportPDF() {
+        onExportPDFRequested?()
+    }
+
+    /// Persists a pasted image either directly to `<docDir>/assets/` (if the document has a file URL)
+    /// or to `pendingAssetsDirectory` (`mde-pending://...`) until the new document is saved.
+    public func savePastedImageData(
+        _ data: Data,
+        preferredExtension: String = "png"
+    ) -> (markdownPath: String, displayURL: String)? {
+        guard !data.isEmpty else { return nil }
+        let ext = Self.sanitizedImageExtension(preferredExtension)
+        let filename = Self.makeUniqueImageFilename(extension: ext)
+
+        if let docURL = currentFileURL {
+            let assetsDir = docURL.deletingLastPathComponent().appendingPathComponent("assets", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+                let destURL = assetsDir.appendingPathComponent(filename)
+                try data.write(to: destURL, options: .atomic)
+                let displayURL = LocalImageSchemeHandler.makeLocalURLString(forFilePath: destURL.path)
+                return ("./assets/\(filename)", displayURL)
+            } catch {
+                presentErrorAlert(title: "保存粘贴图片失败", message: error.localizedDescription)
+                return nil
+            }
+        } else {
+            do {
+                try FileManager.default.createDirectory(at: pendingAssetsDirectory, withIntermediateDirectories: true)
+                let tempURL = pendingAssetsDirectory.appendingPathComponent(filename)
+                try data.write(to: tempURL, options: .atomic)
+                let displayURL = LocalImageSchemeHandler.makeLocalURLString(forFilePath: tempURL.path)
+                return ("mde-pending://\(filename)", displayURL)
+            } catch {
+                presentErrorAlert(title: "缓存粘贴图片失败", message: error.localizedDescription)
+                return nil
+            }
+        }
+    }
+
+    /// Moves pending pasted images (`mde-pending://...`) and any inline base64 data-URI images
+    /// into `<targetDocumentDir>/assets/` and rewrites links to portable `./assets/<filename>`.
+    public nonisolated static func materializePendingImages(
+        in markdown: String,
+        pendingDirectory: URL,
+        targetDocumentURL: URL
+    ) -> String {
+        var result = markdown
+        let assetsDir = targetDocumentURL.deletingLastPathComponent().appendingPathComponent("assets", isDirectory: true)
+        var ensuredAssetsDir = false
+
+        func ensureAssetsDir() -> Bool {
+            if ensuredAssetsDir { return true }
+            do {
+                try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+                ensuredAssetsDir = true
+                return true
+            } catch {
+                return false
+            }
+        }
+
+        // 1. Materialize mde-pending://<filename>
+        if let regex = try? NSRegularExpression(pattern: #"mde-pending://([A-Za-z0-9._-]+)"#) {
+            let ns = result as NSString
+            let matches = regex.matches(in: result, range: NSRange(location: 0, length: ns.length))
+            // Replace in reverse order to preserve offsets
+            for match in matches.reversed() {
+                guard match.numberOfRanges >= 2 else { continue }
+                let filename = ns.substring(with: match.range(at: 1))
+                let sourceURL = pendingDirectory.appendingPathComponent(filename)
+                guard FileManager.default.fileExists(atPath: sourceURL.path), ensureAssetsDir() else {
+                    continue
+                }
+                let destURL = assetsDir.appendingPathComponent(filename)
+                if !FileManager.default.fileExists(atPath: destURL.path) {
+                    try? FileManager.default.copyItem(at: sourceURL, to: destURL)
+                }
+                if let swiftRange = Range(match.range, in: result) {
+                    result.replaceSubrange(swiftRange, with: "./assets/\(filename)")
+                }
+            }
+        }
+
+        // 2. Materialize any inline data:image/<type>;base64,... URIs into ./assets/
+        if let dataRegex = try? NSRegularExpression(pattern: #"data:image/([a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=\s]+)"#) {
+            let ns = result as NSString
+            let matches = dataRegex.matches(in: result, range: NSRange(location: 0, length: ns.length))
+            for match in matches.reversed() {
+                guard match.numberOfRanges >= 3 else { continue }
+                let rawType = ns.substring(with: match.range(at: 1)).lowercased()
+                let rawBase64 = ns.substring(with: match.range(at: 2))
+                    .replacingOccurrences(of: "\n", with: "")
+                    .replacingOccurrences(of: "\r", with: "")
+                    .replacingOccurrences(of: " ", with: "")
+                guard let imgData = Data(base64Encoded: rawBase64), !imgData.isEmpty, ensureAssetsDir() else {
+                    continue
+                }
+                let ext = sanitizedImageExtension(rawType)
+                let filename = makeUniqueImageFilename(extension: ext)
+                let destURL = assetsDir.appendingPathComponent(filename)
+                if (try? imgData.write(to: destURL, options: .atomic)) != nil,
+                   let swiftRange = Range(match.range, in: result) {
+                    result.replaceSubrange(swiftRange, with: "./assets/\(filename)")
+                }
+            }
+        }
+
+        return result
+    }
+
+    private nonisolated static func sanitizedImageExtension(_ raw: String) -> String {
+        let lower = raw.lowercased().replacingOccurrences(of: "jpeg", with: "jpg")
+        let allowed: Set<String> = ["png", "jpg", "gif", "webp", "svg", "bmp"]
+        return allowed.contains(lower) ? lower : "png"
+    }
+
+    private nonisolated static func makeUniqueImageFilename(extension ext: String) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = formatter.string(from: Date())
+        let suffix = String(UUID().uuidString.prefix(6)).lowercased()
+        return "image-\(stamp)-\(suffix).\(ext)"
     }
 
     /// Called when the user edits text inside WYSIWYG or Split view.
@@ -354,11 +490,24 @@ public final class DocumentStore: ObservableObject {
 
     private func writeCurrentContent(to url: URL) -> Bool {
         do {
-            try markdownText.write(to: url, atomically: true, encoding: .utf8)
+            let finalMarkdown = Self.materializePendingImages(
+                in: markdownText,
+                pendingDirectory: pendingAssetsDirectory,
+                targetDocumentURL: url
+            )
+            try finalMarkdown.write(to: url, atomically: true, encoding: .utf8)
+            let contentChangedDuringSave = (finalMarkdown != markdownText)
+            let dirChanged = (currentFileURL?.deletingLastPathComponent().standardizedFileURL != url.deletingLastPathComponent().standardizedFileURL)
             currentFileURL = url
             isShowingWelcomeGuide = false
-            savedBaselineText = markdownText
+            markdownText = finalMarkdown
+            savedBaselineText = finalMarkdown
+            outlineItems = Self.extractOutline(from: finalMarkdown)
+            wordCount = Self.computeWordCount(for: finalMarkdown)
             refreshDirtyFlag()
+            if contentChangedDuringSave || dirChanged {
+                onBaseDirUpdatedAfterSave?(url.deletingLastPathComponent().path, finalMarkdown)
+            }
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
             if workspaceFolderURL == nil {
                 loadWorkspaceFolder(url.deletingLastPathComponent(), revealSidebar: false)

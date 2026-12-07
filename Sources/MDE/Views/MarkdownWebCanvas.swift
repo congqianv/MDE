@@ -4,10 +4,10 @@ import WebKit
 
 final class SeamlessWKWebView: WKWebView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        // Let app-level menu shortcuts (⌘O, ⌘S, ⌘E, ⌘1/2/3, ⌘⇧L, ⌘\, ⌘N, ⌘Q, ⌘W) pass straight to NSMenu
+        // Let app-level menu shortcuts pass straight to NSMenu (including ⌘V so native image paste runs first!)
         if event.modifierFlags.contains(.command) {
             let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
-            let appShortcuts: Set<String> = ["o", "s", "n", "e", "1", "2", "3", "l", "\\", "q", "w", "h", "m", "b", "i", "k"]
+            let appShortcuts: Set<String> = ["o", "s", "n", "e", "1", "2", "3", "l", "\\", "q", "w", "h", "m", "b", "i", "k", "v"]
             if appShortcuts.contains(chars) {
                 if NSApp.mainMenu?.performKeyEquivalent(with: event) == true {
                     return true
@@ -30,6 +30,7 @@ struct MarkdownWebCanvas: NSViewRepresentable {
         let contentController = WKUserContentController()
         contentController.add(context.coordinator, name: "mdeBridge")
         config.userContentController = contentController
+        config.setURLSchemeHandler(LocalImageSchemeHandler(), forURLScheme: LocalImageSchemeHandler.scheme)
 
         let webView = SeamlessWKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -43,8 +44,12 @@ struct MarkdownWebCanvas: NSViewRepresentable {
 
         context.coordinator.attach(webView: webView)
 
-        let html = EditorHTMLBuilder.buildHTML(initialTheme: store.theme, initialMode: store.mode)
-        webView.loadHTMLString(html, baseURL: store.currentFileURL?.deletingLastPathComponent())
+        let html = EditorHTMLBuilder.buildHTML(
+            initialTheme: store.theme,
+            initialMode: store.mode,
+            pendingDirPath: store.pendingAssetsDirectory.path
+        )
+        webView.loadHTMLString(html, baseURL: nil)
         return webView
     }
 
@@ -81,6 +86,20 @@ struct MarkdownWebCanvas: NSViewRepresentable {
             store.onFormattingCommandRequested = { [weak self] command in
                 self?.evaluateJS("window.MDE && window.MDE.applyFormat('\(command.rawValue)');")
             }
+            store.onInsertImageRequested = { [weak self] markdownPath, displayURL, altText in
+                let encMd = Self.jsonLiteral(for: markdownPath)
+                let encDisp = Self.jsonLiteral(for: displayURL)
+                let encAlt = Self.jsonLiteral(for: altText)
+                self?.evaluateJS("window.MDE && window.MDE.insertPastedImage(\(encMd), \(encDisp), \(encAlt));")
+            }
+            store.onBaseDirUpdatedAfterSave = { [weak self] baseDirPath, updatedMarkdown in
+                let encDir = Self.jsonLiteral(for: baseDirPath)
+                let encMd = Self.jsonLiteral(for: updatedMarkdown)
+                self?.evaluateJS("window.MDE && window.MDE.setBaseDir(\(encDir), \(encMd));")
+            }
+            store.onExportPDFRequested = { [weak self] in
+                self?.exportCurrentDocumentAsPDF()
+            }
         }
 
         func attach(webView: WKWebView) {
@@ -114,16 +133,24 @@ struct MarkdownWebCanvas: NSViewRepresentable {
 
         private func pushDocument(markdown: String, fileURL: URL?) {
             let encodedMD = Self.jsonLiteral(for: markdown)
-            let baseHref: String
-            if let dirURL = fileURL?.deletingLastPathComponent() {
-                var str = dirURL.absoluteString
-                if !str.hasSuffix("/") { str += "/" }
-                baseHref = str
-            } else {
-                baseHref = ""
-            }
-            let encodedBase = Self.jsonLiteral(for: baseHref)
+            let baseDir = fileURL?.deletingLastPathComponent().path ?? ""
+            let encodedBase = Self.jsonLiteral(for: baseDir)
             evaluateJS("window.MDE && window.MDE.setDocument(\(encodedMD), \(encodedBase));")
+        }
+
+        private func exportCurrentDocumentAsPDF() {
+            guard let webView = self.webView else { return }
+            webView.evaluateJavaScript("window.MDE ? window.MDE.renderPrintBody() : ''") { [weak self] result, _ in
+                Task { @MainActor in
+                    guard let self = self else { return }
+                    let bodyHTML = (result as? String) ?? ""
+                    PDFExporter.promptAndExport(
+                        bodyHTML: bodyHTML,
+                        documentTitle: self.store.displayTitle,
+                        hostWindow: self.webView?.window
+                    )
+                }
+            }
         }
 
         private func evaluateJS(_ script: String) {
@@ -162,6 +189,15 @@ struct MarkdownWebCanvas: NSViewRepresentable {
                     store.updateMarkdownFromEditor(updated)
                 }
 
+            case "savePastedImage":
+                if let b64 = dict["base64"] as? String,
+                   let data = Data(base64Encoded: b64) {
+                    let ext = (dict["ext"] as? String) ?? "png"
+                    if let saved = store.savePastedImageData(data, preferredExtension: ext) {
+                        store.onInsertImageRequested?(saved.markdownPath, saved.displayURL, "image")
+                    }
+                }
+
             case "openLink":
                 if let raw = dict["url"] as? String,
                    let url = URL(string: raw),
@@ -175,7 +211,6 @@ struct MarkdownWebCanvas: NSViewRepresentable {
             }
         }
 
-        // Prevent arbitrary navigation away from the editor canvas when files/links are dragged onto WebView
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction,

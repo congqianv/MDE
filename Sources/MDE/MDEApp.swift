@@ -74,6 +74,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func actionOpenFolder() { store.openFolderPanel() }
     @objc private func actionSave() { _ = store.saveDocument() }
     @objc private func actionSaveAs() { _ = store.saveDocumentAs() }
+    @objc private func actionExportPDF() { store.requestExportPDF() }
+
+    @objc private func actionPaste() {
+        if store.mode != .read, let (imgData, ext) = Self.extractImageFromPasteboard() {
+            if let saved = store.savePastedImageData(imgData, preferredExtension: ext) {
+                store.onInsertImageRequested?(saved.markdownPath, saved.displayURL, "image")
+                return
+            }
+        }
+        NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+    }
+
+    private static func extractImageFromPasteboard() -> (Data, String)? {
+        let pb = NSPasteboard.general
+        let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "tiff", "tif"]
+
+        // 1. Image file copied from Finder
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           urls.count == 1,
+           let fileURL = urls.first,
+           imageExtensions.contains(fileURL.pathExtension.lowercased()),
+           let fileData = try? Data(contentsOf: fileURL) {
+            let ext = fileURL.pathExtension.lowercased()
+            if ext == "tiff" || ext == "tif" || ext == "heic" {
+                if let png = convertImageDataToPNG(fileData) {
+                    return (png, "png")
+                }
+            }
+            return (fileData, ext)
+        }
+
+        // 2. Raw screenshot / copied image data (PNG or TIFF)
+        if let pngData = pb.data(forType: .png), !pngData.isEmpty {
+            return (pngData, "png")
+        }
+        if let tiffData = pb.data(forType: .tiff), !tiffData.isEmpty {
+            // Avoid hijacking rich formatted text that happens to carry a preview image
+            if let plain = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !plain.isEmpty,
+               !plain.hasPrefix("http://"),
+               !plain.hasPrefix("https://"),
+               !imageExtensions.contains((plain as NSString).pathExtension.lowercased()) {
+                return nil
+            }
+            if let pngData = convertImageDataToPNG(tiffData) {
+                return (pngData, "png")
+            }
+        }
+        return nil
+    }
+
+    private static func convertImageDataToPNG(_ data: Data) -> Data? {
+        guard let image = NSImage(data: data),
+              let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff) else {
+            return nil
+        }
+        return rep.representation(using: .png, properties: [:])
+    }
 
     @objc private func actionToggleReadEdit() { store.toggleReadEdit() }
     @objc private func actionModeRead() { store.mode = .read }
@@ -122,6 +181,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let saveAs = fileMenu.addItem(withTitle: "另存为…", action: #selector(actionSaveAs), keyEquivalent: "S")
         saveAs.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(.separator())
+        let exportPDF = fileMenu.addItem(withTitle: "导出为 PDF…", action: #selector(actionExportPDF), keyEquivalent: "E")
+        exportPDF.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
 
         // 3. Edit Menu
@@ -136,7 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(actionPaste), keyEquivalent: "v")
         editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "加粗", action: #selector(actionFormatBold), keyEquivalent: "b")
