@@ -100,12 +100,12 @@ public enum EditorHTMLBuilder {
     display: none !important;
   }
 
-  /* Centered Zen Typography for Pure Read & Typora-style Live WYSIWYG */
+  /* Fluid responsive typography: uses wide windows comfortably while keeping clean margins */
   .md-prose {
     width: 100%;
-    max-width: 760px;
+    max-width: 1360px;
     margin: 0 auto;
-    padding: 20px 42px 96px 42px;
+    padding: 20px clamp(28px, 5vw, 72px) 96px clamp(28px, 5vw, 72px);
     word-wrap: break-word;
     overflow-wrap: break-word;
   }
@@ -292,10 +292,9 @@ public enum EditorHTMLBuilder {
   }
   .md-prose th, .md-prose td {
     border: 1px solid var(--border);
-    padding: 8px 11px;
+    padding: 8px 12px;
     text-align: left;
     min-width: 56px;
-    max-width: 360px;
     overflow-wrap: break-word;
     word-break: break-word;
     vertical-align: top;
