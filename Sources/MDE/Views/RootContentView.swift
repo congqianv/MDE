@@ -6,6 +6,7 @@ struct RootContentView: View {
     @ObservedObject var updater: UpdateService
     @ObservedObject var recentFiles: RecentFilesStore
     @State private var isDropTargeted: Bool = false
+    @FocusState private var isPDFSearchFocused: Bool
 
     private var isDark: Bool { store.theme.isDark }
 
@@ -43,25 +44,37 @@ struct RootContentView: View {
     }
 
     private var showTitleSection: Bool {
-        store.isHoveringTopZone || updater.shouldShowTitleIndicator || store.isShowingRecentHome
+        store.isHoveringTopZone
+            || updater.shouldShowTitleIndicator
+            || store.isShowingRecentHome
+            || store.isConvertingPDF
     }
 
     private var showRightControls: Bool {
-        store.isHoveringTopZone || store.isRecentPopoverVisible
+        store.isHoveringTopZone || store.isRecentPopoverVisible || store.isPDFSearchVisible
     }
 
     var body: some View {
         ZStack {
             HStack(spacing: 0) {
                 if store.isSidebarVisible && !store.isShowingRecentHome {
-                    SidebarDrawerView(store: store)
-                        .transition(.move(edge: .leading))
+                    if store.isShowingPDF {
+                        PDFSidebarView(store: store)
+                            .transition(.move(edge: .leading))
+                    } else {
+                        SidebarDrawerView(store: store)
+                            .transition(.move(edge: .leading))
+                    }
                 }
 
                 ZStack(alignment: .top) {
                     if store.isShowingRecentHome {
                         RecentFilesHomeView(store: store, recentFiles: recentFiles)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if store.isShowingPDF {
+                        PDFReaderCanvas(store: store)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(.top, store.titlebarHeight)
                     } else {
                         MarkdownWebCanvas(store: store)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -69,6 +82,11 @@ struct RootContentView: View {
                     }
 
                     topHeaderOverlay
+
+                    if store.isShowingPDF && store.isPDFSearchVisible {
+                        pdfSearchFloatingBar
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(canvasBackground)
@@ -84,6 +102,7 @@ struct RootContentView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .animation(.easeOut(duration: 0.14), value: store.isRecentPopoverVisible)
+        .animation(.easeOut(duration: 0.14), value: store.isPDFSearchVisible)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDroppedProviders(providers)
         }
@@ -92,7 +111,7 @@ struct RootContentView: View {
     /// Aligned to the exact measured centerline of the macOS red/yellow/green traffic-light buttons.
     private var topHeaderOverlay: some View {
         HStack(alignment: .center, spacing: 10) {
-            // Left Title Area: Document Name + Dirty Dot + Auto-Update Pill
+            // Left Title Area: Document Name + Page Counter / Dirty Dot + Conversion/Update Pill
             HStack(alignment: .center, spacing: 8) {
                 HStack(alignment: .center, spacing: 6) {
                     Text(store.displayTitle)
@@ -100,7 +119,11 @@ struct RootContentView: View {
                         .foregroundColor(mutedFg)
                         .lineLimit(1)
 
-                    if store.isDirty {
+                    if store.isShowingPDF && store.pdfPageCount > 0 {
+                        Text("第 \(store.pdfCurrentPageIndex + 1)/\(store.pdfPageCount) 页")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundColor(mutedFg.opacity(0.8))
+                    } else if store.isDirty {
                         Circle()
                             .fill(accentCol)
                             .frame(width: 6, height: 6)
@@ -109,7 +132,23 @@ struct RootContentView: View {
                 }
                 .opacity(showTitleSection ? 1.0 : 0.0)
 
-                if updater.shouldShowTitleIndicator {
+                if store.isConvertingPDF {
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.75)
+                        Text("正在转为 Markdown · \(Int(store.pdfConversionProgress * 100))%")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundColor(accentCol)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 20)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(accentCol.opacity(isDark ? 0.16 : 0.10))
+                    )
+                } else if updater.shouldShowTitleIndicator {
                     titleUpdateBadge
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
@@ -121,64 +160,10 @@ struct RootContentView: View {
 
             // Right Controls: strictly hover-only so reading stays pure and distraction-free
             HStack(alignment: .center, spacing: 5) {
-                if !store.isShowingRecentHome {
-                    headerIconButton(
-                        systemName: "clock.arrow.circlepath",
-                        isActive: store.isRecentPopoverVisible,
-                        help: "最近打开 (⌘⇧R)"
-                    ) {
-                        store.toggleRecentPopover()
-                    }
-                }
-
-                headerIconButton(
-                    systemName: "plus",
-                    isActive: false,
-                    help: "新建窗口文档 (⌘N)"
-                ) {
-                    store.requestNewWindow()
-                }
-
-                if !store.isShowingRecentHome {
-                    headerIconButton(
-                        systemName: "arrow.down.doc",
-                        isActive: false,
-                        help: "导出为 PDF (⌘⇧E)"
-                    ) {
-                        store.requestExportPDF()
-                    }
-
-                    HStack(spacing: 2) {
-                        ForEach(EditorMode.allCases, id: \.self) { item in
-                            let active = (store.mode == item)
-                            Button {
-                                store.mode = item
-                            } label: {
-                                Text(item.label)
-                                    .font(.system(size: 11, weight: active ? .medium : .regular))
-                                    .foregroundColor(active ? primaryFg : mutedFg)
-                                    .padding(.horizontal, 8)
-                                    .frame(height: 18)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                                            .fill(active ? controlActiveBg : Color.clear)
-                                            .shadow(
-                                                color: (!isDark && active) ? Color.black.opacity(0.06) : .clear,
-                                                radius: 1,
-                                                x: 0,
-                                                y: 1
-                                            )
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(2)
-                    .frame(height: 22)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(controlGroupBg)
-                    )
+                if store.isShowingPDF {
+                    pdfHeaderControls
+                } else {
+                    markdownHeaderControls
                 }
 
                 headerIconButton(
@@ -217,6 +202,225 @@ struct RootContentView: View {
         .animation(.easeOut(duration: 0.16), value: store.isHoveringTopZone)
         .animation(.easeOut(duration: 0.18), value: updater.status)
         .animation(.easeOut(duration: 0.16), value: updater.isDismissedForSession)
+    }
+
+    @ViewBuilder
+    private var pdfHeaderControls: some View {
+        // Primary action: Convert PDF -> Markdown in a new editable MDE window
+        Button {
+            store.convertPDFToMarkdownInNewWindow()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.system(size: 10.5, weight: .medium))
+                Text("转 Markdown 编辑")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .foregroundColor(accentCol)
+            .padding(.horizontal, 9)
+            .frame(height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(accentCol.opacity(isDark ? 0.18 : 0.11))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(accentCol.opacity(0.32), lineWidth: 0.8)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(store.isConvertingPDF)
+        .help("提取 PDF 文字（支持扫描件 OCR）并转为 Markdown 在新窗口编辑 (⌘⇧M)")
+
+        headerIconButton(
+            systemName: "magnifyingglass",
+            isActive: store.isPDFSearchVisible,
+            help: "查找 PDF 内容 (⌘F)"
+        ) {
+            store.togglePDFSearch()
+        }
+
+        headerIconButton(
+            systemName: "minus.magnifyingglass",
+            isActive: false,
+            help: "缩小 (⌘-)"
+        ) {
+            store.pdfZoomOut()
+        }
+
+        headerIconButton(
+            systemName: "plus.magnifyingglass",
+            isActive: false,
+            help: "放大 (⌘+)"
+        ) {
+            store.pdfZoomIn()
+        }
+
+        if isDark {
+            headerIconButton(
+                systemName: "circle.lefthalf.filled",
+                isActive: store.pdfInvertColorsInDark,
+                help: "深色纸面护眼反色"
+            ) {
+                store.pdfInvertColorsInDark.toggle()
+            }
+        }
+
+        headerIconButton(
+            systemName: "clock.arrow.circlepath",
+            isActive: store.isRecentPopoverVisible,
+            help: "最近打开 (⌘⇧R)"
+        ) {
+            store.toggleRecentPopover()
+        }
+
+        headerIconButton(
+            systemName: "plus",
+            isActive: false,
+            help: "新建 Markdown 窗口 (⌘N)"
+        ) {
+            store.requestNewWindow()
+        }
+    }
+
+    @ViewBuilder
+    private var markdownHeaderControls: some View {
+        if !store.isShowingRecentHome {
+            headerIconButton(
+                systemName: "clock.arrow.circlepath",
+                isActive: store.isRecentPopoverVisible,
+                help: "最近打开 (⌘⇧R)"
+            ) {
+                store.toggleRecentPopover()
+            }
+        }
+
+        headerIconButton(
+            systemName: "plus",
+            isActive: false,
+            help: "新建窗口文档 (⌘N)"
+        ) {
+            store.requestNewWindow()
+        }
+
+        if !store.isShowingRecentHome {
+            headerIconButton(
+                systemName: "arrow.down.doc",
+                isActive: false,
+                help: "导出为 PDF (⌘⇧E)"
+            ) {
+                store.requestExportPDF()
+            }
+
+            HStack(spacing: 2) {
+                ForEach(EditorMode.allCases, id: \.self) { item in
+                    let active = (store.mode == item)
+                    Button {
+                        store.mode = item
+                    } label: {
+                        Text(item.label)
+                            .font(.system(size: 11, weight: active ? .medium : .regular))
+                            .foregroundColor(active ? primaryFg : mutedFg)
+                            .padding(.horizontal, 8)
+                            .frame(height: 18)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                    .fill(active ? controlActiveBg : Color.clear)
+                                    .shadow(
+                                        color: (!isDark && active) ? Color.black.opacity(0.06) : .clear,
+                                        radius: 1,
+                                        x: 0,
+                                        y: 1
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(2)
+            .frame(height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(controlGroupBg)
+            )
+        }
+    }
+
+    private var pdfSearchFloatingBar: some View {
+        HStack {
+            Spacer()
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundColor(mutedFg)
+
+                TextField("查找 PDF 文字…", text: $store.pdfSearchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundColor(primaryFg)
+                    .frame(width: 170)
+                    .focused($isPDFSearchFocused)
+                    .onSubmit {
+                        store.stepPDFSearch(delta: 1)
+                    }
+
+                if !store.pdfSearchQuery.isEmpty {
+                    Text(store.pdfSearchMatchCount > 0 ? "\(store.pdfSearchCurrentIndex)/\(store.pdfSearchMatchCount)" : "0/0")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(mutedFg)
+                }
+
+                Button {
+                    store.stepPDFSearch(delta: -1)
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(primaryFg)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .disabled(store.pdfSearchMatchCount == 0)
+
+                Button {
+                    store.stepPDFSearch(delta: 1)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(primaryFg)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .disabled(store.pdfSearchMatchCount == 0)
+
+                Button {
+                    store.togglePDFSearch()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(mutedFg)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isDark ? Color(red: 0x20 / 255.0, green: 0x20 / 255.0, blue: 0x20 / 255.0) : Color.white)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.12), radius: 10, x: 0, y: 4)
+            .padding(.top, store.titlebarHeight + 8)
+            .padding(.trailing, 14)
+        }
+        .onAppear {
+            DispatchQueue.main.async {
+                isPDFSearchFocused = true
+            }
+        }
     }
 
     private func headerIconButton(

@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import PDFKit
 import UniformTypeIdentifiers
 
 public enum AppTheme: String, CaseIterable {
@@ -74,6 +75,13 @@ public struct FileNode: Identifiable, Equatable {
     public let children: [FileNode]
 }
 
+public struct PDFOutlineNode: Identifiable, Equatable {
+    public let id: String
+    public let title: String
+    public let level: Int
+    public let pageIndex: Int?
+}
+
 public enum FormattingCommand: String {
     case bold
     case italic
@@ -85,6 +93,7 @@ public enum InitialWindowKind {
     case recentHome
     case blankDocument
     case welcomeGuide
+    case convertedMarkdown(content: String, suggestedFilename: String)
 }
 
 @MainActor
@@ -123,6 +132,27 @@ public final class DocumentStore: ObservableObject {
     @Published public private(set) var isDirty: Bool = false
     @Published public private(set) var wordCount: Int = 0
 
+    // PDF Reader & PDF-to-Markdown state
+    @Published public private(set) var pdfDocument: PDFDocument?
+    @Published public private(set) var pdfOutlineItems: [PDFOutlineNode] = []
+    @Published public var pdfCurrentPageIndex: Int = 0
+    @Published public private(set) var pdfPageCount: Int = 0
+    @Published public var pdfInvertColorsInDark: Bool = false
+    @Published public private(set) var isConvertingPDF: Bool = false
+    @Published public private(set) var pdfConversionProgress: Double = 0
+    @Published public var isPDFSearchVisible: Bool = false
+    @Published public var pdfSearchQuery: String = "" {
+        didSet {
+            onPDFSearchUpdated?(pdfSearchQuery)
+        }
+    }
+    @Published public var pdfSearchMatchCount: Int = 0
+    @Published public var pdfSearchCurrentIndex: Int = 0
+
+    public var isShowingPDF: Bool {
+        pdfDocument != nil && !isShowingRecentHome
+    }
+
     /// Revision counter incremented only when Swift loads/replaces external content (open/new),
     /// preventing feedback loops while typing inside the WebView.
     @Published public private(set) var externalContentRevision: Int = 0
@@ -138,11 +168,21 @@ public final class DocumentStore: ObservableObject {
     public var onNewWindowRequested: (() -> Void)?
     public var onOpenRecentInNewWindow: ((URL) -> Void)?
     public var onOpenSettingsRequested: (() -> Void)?
+    public var onOpenConvertedMarkdownWindow: ((String, String) -> Void)?
+
+    // PDFView control callbacks
+    public var onPDFZoomIn: (() -> Void)?
+    public var onPDFZoomOut: (() -> Void)?
+    public var onPDFZoomReset: (() -> Void)?
+    public var onPDFGoToPage: ((Int) -> Void)?
+    public var onPDFSearchUpdated: ((String) -> Void)?
+    public var onPDFSearchStep: ((Int) -> Void)?
 
     public let pendingAssetsDirectory: URL
 
     private var savedBaselineText: String
     private var isShowingWelcomeGuide: Bool = true
+    private var suggestedUntitledFilename: String?
 
     public var isUntouchedLauncherOrGuide: Bool {
         (isShowingRecentHome || isShowingWelcomeGuide) && currentFileURL == nil && !isDirty
@@ -228,6 +268,17 @@ public final class DocumentStore: ObservableObject {
             self.savedBaselineText = initial
             self.outlineItems = Self.extractOutline(from: initial)
             self.wordCount = Self.computeWordCount(for: initial)
+
+        case .convertedMarkdown(let content, let suggestedFilename):
+            self.isShowingRecentHome = false
+            self.isShowingWelcomeGuide = false
+            self.suggestedUntitledFilename = suggestedFilename
+            self.mode = .wysiwyg
+            self.markdownText = content
+            self.savedBaselineText = ""
+            self.outlineItems = Self.extractOutline(from: content)
+            self.wordCount = Self.computeWordCount(for: content)
+            self.isDirty = !content.isEmpty
         }
     }
 
@@ -237,6 +288,9 @@ public final class DocumentStore: ObservableObject {
         }
         if isShowingRecentHome {
             return "最近打开"
+        }
+        if let suggested = suggestedUntitledFilename, !suggested.isEmpty {
+            return suggested
         }
         return isShowingWelcomeGuide ? "MDE 指南" : "未命名.md"
     }
@@ -292,6 +346,11 @@ public final class DocumentStore: ObservableObject {
     }
 
     public func showWelcomeGuide() {
+        pdfDocument = nil
+        pdfOutlineItems = []
+        pdfPageCount = 0
+        isPDFSearchVisible = false
+        suggestedUntitledFilename = nil
         isShowingRecentHome = false
         isShowingWelcomeGuide = true
         currentFileURL = nil
@@ -303,6 +362,151 @@ public final class DocumentStore: ObservableObject {
         refreshDirtyFlag()
         onTitleChanged?(displayTitle)
         externalContentRevision &+= 1
+    }
+
+    // MARK: - PDF Navigation & PDF-to-Markdown Conversion
+
+    public func pdfZoomIn() { onPDFZoomIn?() }
+    public func pdfZoomOut() { onPDFZoomOut?() }
+    public func pdfZoomReset() { onPDFZoomReset?() }
+    public func goToPDFPage(_ index: Int) { onPDFGoToPage?(index) }
+
+    public func togglePDFSearch() {
+        guard isShowingPDF else { return }
+        isPDFSearchVisible.toggle()
+        if !isPDFSearchVisible {
+            pdfSearchQuery = ""
+        }
+    }
+
+    public func stepPDFSearch(delta: Int) {
+        onPDFSearchStep?(delta)
+    }
+
+    public func convertPDFToMarkdownInNewWindow() {
+        guard let doc = pdfDocument, !isConvertingPDF else { return }
+        let sourceURL = currentFileURL
+        let baseName = sourceURL?.deletingPathExtension().lastPathComponent ?? "PDF导出"
+        let suggestedName = "\(baseName).md"
+
+        isConvertingPDF = true
+        pdfConversionProgress = 0.05
+
+        let progressHandler: @Sendable (Double) -> Void = { [weak self] ratio in
+            Task { @MainActor in
+                self?.pdfConversionProgress = ratio
+            }
+        }
+
+        Task { @MainActor [weak self] in
+            let markdown = await PDFToMarkdownConverter.convert(
+                pdfURL: sourceURL,
+                document: doc,
+                progress: progressHandler
+            )
+            guard let self = self else { return }
+            self.isConvertingPDF = false
+            self.pdfConversionProgress = 0
+
+            if markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.presentErrorAlert(
+                    title: "未能从 PDF 提取到文字",
+                    message: "该 PDF 可能受加密保护或未包含可识别的文字内容。"
+                )
+                return
+            }
+
+            if let openConverted = self.onOpenConvertedMarkdownWindow {
+                openConverted(markdown, suggestedName)
+            } else {
+                self.pdfDocument = nil
+                self.suggestedUntitledFilename = suggestedName
+                self.replaceContent(markdown, fileURL: nil, resetModeToRead: false)
+                self.mode = .wysiwyg
+            }
+        }
+    }
+
+    public func exportPDFToMarkdownFile() {
+        guard let doc = pdfDocument, !isConvertingPDF else { return }
+        let sourceURL = currentFileURL
+        let baseName = sourceURL?.deletingPathExtension().lastPathComponent ?? "PDF导出"
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.nameFieldStringValue = "\(baseName).md"
+        panel.canCreateDirectories = true
+        panel.prompt = "导出 Markdown"
+        guard panel.runModal() == .OK, let destURL = panel.url else { return }
+
+        isConvertingPDF = true
+        pdfConversionProgress = 0.05
+
+        let progressHandler: @Sendable (Double) -> Void = { [weak self] ratio in
+            Task { @MainActor in
+                self?.pdfConversionProgress = ratio
+            }
+        }
+
+        Task { @MainActor [weak self] in
+            let markdown = await PDFToMarkdownConverter.convert(
+                pdfURL: sourceURL,
+                document: doc,
+                progress: progressHandler
+            )
+            guard let self = self else { return }
+            self.isConvertingPDF = false
+            self.pdfConversionProgress = 0
+
+            do {
+                try markdown.write(to: destURL, atomically: true, encoding: .utf8)
+                RecentFilesStore.shared.record(destURL)
+                self.requestOpenRecentInNewWindow(destURL)
+            } catch {
+                self.presentErrorAlert(title: "导出 Markdown 失败", message: error.localizedDescription)
+            }
+        }
+    }
+
+    private static func extractPDFOutline(from document: PDFDocument) -> [PDFOutlineNode] {
+        guard let root = document.outlineRoot else { return [] }
+        var nodes: [PDFOutlineNode] = []
+        var counter = 0
+
+        func walk(_ item: PDFOutline, level: Int) {
+            for idx in 0..<item.numberOfChildren {
+                guard let child = item.child(at: idx) else { continue }
+                let label = (child.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !label.isEmpty {
+                    let pageIdx: Int?
+                    if let page = child.destination?.page {
+                        let i = document.index(for: page)
+                        pageIdx = (i == NSNotFound) ? nil : i
+                    } else if let action = child.action as? PDFActionGoTo,
+                              let page = action.destination.page {
+                        let i = document.index(for: page)
+                        pageIdx = (i == NSNotFound) ? nil : i
+                    } else {
+                        pageIdx = nil
+                    }
+                    nodes.append(
+                        PDFOutlineNode(
+                            id: "pdf-outline-\(counter)",
+                            title: label,
+                            level: level,
+                            pageIndex: pageIdx
+                        )
+                    )
+                    counter += 1
+                }
+                if child.numberOfChildren > 0 && level < 4 {
+                    walk(child, level: level + 1)
+                }
+            }
+        }
+
+        walk(root, level: 0)
+        return nodes
     }
 
     /// Persists a pasted image either directly to `<docDir>/assets/` (if the document has a file URL)
@@ -441,6 +645,13 @@ public final class DocumentStore: ObservableObject {
 
     /// Programmatically sets content (primarily for testing and file loading).
     public func replaceContent(_ text: String, fileURL: URL?, resetModeToRead: Bool = true) {
+        pdfDocument = nil
+        pdfOutlineItems = []
+        pdfPageCount = 0
+        isPDFSearchVisible = false
+        if fileURL != nil {
+            suggestedUntitledFilename = nil
+        }
         currentFileURL = fileURL
         isShowingRecentHome = false
         isShowingWelcomeGuide = false
@@ -459,7 +670,7 @@ public final class DocumentStore: ObservableObject {
 
     private func refreshDirtyFlag() {
         let dirty: Bool
-        if isShowingRecentHome || isShowingWelcomeGuide {
+        if isShowingRecentHome || isShowingWelcomeGuide || isShowingPDF {
             dirty = false
         } else if currentFileURL != nil {
             dirty = (markdownText != savedBaselineText)
@@ -541,6 +752,30 @@ public final class DocumentStore: ObservableObject {
             return
         }
         guard confirmDiscardIfNeeded() else { return }
+
+        if url.pathExtension.lowercased() == "pdf" {
+            guard let doc = PDFDocument(url: url) else {
+                presentErrorAlert(title: "无法打开 PDF 文件", message: "文件可能已损坏或格式不受支持。")
+                return
+            }
+            pdfDocument = doc
+            pdfOutlineItems = Self.extractPDFOutline(from: doc)
+            pdfPageCount = doc.pageCount
+            pdfCurrentPageIndex = 0
+            isPDFSearchVisible = false
+            pdfSearchQuery = ""
+            suggestedUntitledFilename = nil
+            currentFileURL = url
+            isShowingRecentHome = false
+            isShowingWelcomeGuide = false
+            isRecentPopoverVisible = false
+            refreshDirtyFlag()
+            onTitleChanged?(displayTitle)
+            RecentFilesStore.shared.record(url)
+            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+            return
+        }
+
         do {
             let data = try Data(contentsOf: url)
             let content = String(data: data, encoding: .utf8)
@@ -580,9 +815,13 @@ public final class DocumentStore: ObservableObject {
 
     @discardableResult
     public func saveDocumentAs() -> Bool {
+        if isShowingPDF {
+            exportPDFToMarkdownFile()
+            return true
+        }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
-        panel.nameFieldStringValue = currentFileURL?.lastPathComponent ?? "未命名.md"
+        panel.nameFieldStringValue = currentFileURL?.lastPathComponent ?? suggestedUntitledFilename ?? "未命名.md"
         panel.canCreateDirectories = true
         panel.prompt = "保存"
         guard panel.runModal() == .OK, let targetURL = panel.url else {
@@ -635,7 +874,7 @@ public final class DocumentStore: ObservableObject {
     }
 
     private static func allowedMarkdownUTTypes() -> [UTType] {
-        var types: [UTType] = [.plainText]
+        var types: [UTType] = [.pdf, .plainText]
         for ext in markdownExtensions {
             if let t = UTType(filenameExtension: ext), !types.contains(t) {
                 types.insert(t, at: 0)
@@ -648,6 +887,11 @@ public final class DocumentStore: ObservableObject {
 
     public nonisolated static func isMarkdownFile(_ url: URL) -> Bool {
         markdownExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    public nonisolated static func isSupportedDocumentFile(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        return markdownExtensions.contains(ext) || ext == "pdf"
     }
 
     public nonisolated static func extractOutline(from markdown: String) -> [OutlineItem] {
@@ -769,7 +1013,7 @@ public final class DocumentStore: ObservableObject {
                         children: children
                     ))
                 }
-            } else if isMarkdownFile(entry) {
+            } else if isSupportedDocumentFile(entry) {
                 files.append(FileNode(
                     id: entry.path,
                     url: entry,

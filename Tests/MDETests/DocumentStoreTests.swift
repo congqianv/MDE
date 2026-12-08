@@ -141,5 +141,24 @@ final class DocumentStoreTests: XCTestCase {
         let prefs3 = AppPreferences(userDefaults: defaults)
         XCTAssertEqual(prefs3.closeBehavior, .closeWindow)
     }
+
+    @MainActor
+    func testPDFSupportAndSmartLineJoining() {
+        XCTAssertTrue(DocumentStore.isSupportedDocumentFile(URL(fileURLWithPath: "/tmp/report.pdf")))
+        XCTAssertTrue(DocumentStore.isSupportedDocumentFile(URL(fileURLWithPath: "/tmp/readme.md")))
+        XCTAssertFalse(DocumentStore.isSupportedDocumentFile(URL(fileURLWithPath: "/tmp/archive.zip")))
+
+        XCTAssertEqual(PDFToMarkdownConverter.smartJoinLines("中文第一行", "继续第二行"), "中文第一行继续第二行")
+        XCTAssertEqual(PDFToMarkdownConverter.smartJoinLines("implemen-", "tation"), "implementation")
+        XCTAssertEqual(PDFToMarkdownConverter.smartJoinLines("hello", "world"), "hello world")
+
+        let converted = DocumentStore(
+            initialKind: .convertedMarkdown(content: "# 转换结果", suggestedFilename: "报告.md")
+        )
+        XCTAssertEqual(converted.mode, .wysiwyg)
+        XCTAssertEqual(converted.displayTitle, "报告.md")
+        XCTAssertTrue(converted.isDirty)
+        XCTAssertFalse(converted.isShowingPDF)
+    }
 }
 #endif

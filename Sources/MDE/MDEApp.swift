@@ -121,6 +121,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.actionOpenSettings()
         }
 
+        store.onOpenConvertedMarkdownWindow = { [weak self, weak wc] markdown, suggestedName in
+            self?.createWindow(
+                initialKind: .convertedMarkdown(content: markdown, suggestedFilename: suggestedName),
+                cascadeFrom: wc?.window
+            )
+        }
+
         wc.onWindowClosed = { [weak self] closed in
             self?.windowControllers.removeAll { $0 === closed }
         }
@@ -245,6 +252,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func actionSave() { _ = activeStore?.saveDocument() }
     @objc private func actionSaveAs() { _ = activeStore?.saveDocumentAs() }
     @objc private func actionExportPDF() { activeStore?.requestExportPDF() }
+    @objc private func actionConvertPDFToMarkdown() { activeStore?.convertPDFToMarkdownInNewWindow() }
+    @objc private func actionExportPDFToMarkdown() { activeStore?.exportPDFToMarkdownFile() }
+    @objc private func actionFindInDocument() { activeStore?.togglePDFSearch() }
+    @objc private func actionZoomIn() { activeStore?.pdfZoomIn() }
+    @objc private func actionZoomOut() { activeStore?.pdfZoomOut() }
+    @objc private func actionZoomReset() { activeStore?.pdfZoomReset() }
 
     @objc private func actionPaste() {
         if let store = activeStore,
@@ -356,6 +369,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fileMenu.addItem(.separator())
         let exportPDF = fileMenu.addItem(withTitle: "导出为 PDF…", action: #selector(actionExportPDF), keyEquivalent: "E")
         exportPDF.keyEquivalentModifierMask = [.command, .shift]
+        let convertMD = fileMenu.addItem(withTitle: "将 PDF 转为 Markdown 编辑", action: #selector(actionConvertPDFToMarkdown), keyEquivalent: "M")
+        convertMD.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(withTitle: "将 PDF 导出为 Markdown 文件…", action: #selector(actionExportPDFToMarkdown), keyEquivalent: "")
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
 
@@ -373,6 +389,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "粘贴", action: #selector(actionPaste), keyEquivalent: "v")
         editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "查找…", action: #selector(actionFindInDocument), keyEquivalent: "f")
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "加粗", action: #selector(actionFormatBold), keyEquivalent: "b")
         editMenu.addItem(withTitle: "斜体", action: #selector(actionFormatItalic), keyEquivalent: "i")
@@ -395,6 +413,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let toggleThemeItem = viewMenu.addItem(withTitle: "切换深浅色主题 (#272727 / #FFF)", action: #selector(actionToggleTheme), keyEquivalent: "L")
         toggleThemeItem.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(withTitle: "显示 / 隐藏大纲与目录", action: #selector(actionToggleSidebar), keyEquivalent: "\\")
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(withTitle: "PDF 放大", action: #selector(actionZoomIn), keyEquivalent: "=")
+        viewMenu.addItem(withTitle: "PDF 缩小", action: #selector(actionZoomOut), keyEquivalent: "-")
+        viewMenu.addItem(withTitle: "PDF 适应窗口", action: #selector(actionZoomReset), keyEquivalent: "0")
 
         // 5. Window Menu
         let windowMenuItem = NSMenuItem()
