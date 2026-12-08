@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowControllers: [MainWindowController] = []
     private var settingsWindowController: SettingsWindowController?
     private var pendingOpenURLs: [URL] = []
+    private var hasFinishedLaunching = false
+    private var openedViaLaunchEvent = false
     private var isBroadcastingTheme = false
 
     private var activeWindowController: MainWindowController? {
@@ -36,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.activeStore?.currentFileURL?.path
         }
 
+        hasFinishedLaunching = true
+
         // Handle files passed via CLI arguments or Finder Open With
         let cliPaths = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
         let initialURLs: [URL] = cliPaths.compactMap { path in
@@ -54,9 +58,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for url in queued {
                 openURLInAppropriateWindow(url)
             }
-        } else {
-            // Direct app launch without a specific file: display Recent Files home screen
-            _ = createWindow(initialKind: .recentHome, cascadeFrom: nil)
+        } else if !openedViaLaunchEvent && windowControllers.isEmpty {
+            // Defer one runloop turn so late-arriving Finder kAEOpenDocuments events
+            // open the target file directly without flashing the Recent Files window first.
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if !self.openedViaLaunchEvent && self.windowControllers.isEmpty {
+                    _ = self.createWindow(initialKind: .recentHome, cascadeFrom: nil)
+                }
+            }
         }
 
         NSApp.activate(ignoringOtherApps: true)
@@ -65,7 +75,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         guard !urls.isEmpty else { return }
-        if windowControllers.isEmpty && !NSApp.isRunning {
+        openedViaLaunchEvent = true
+        if !hasFinishedLaunching {
             pendingOpenURLs.append(contentsOf: urls)
             return
         }
@@ -73,6 +84,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openURLInAppropriateWindow(url)
         }
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func application(_ sender: NSApplication, openFile filename: String) -> Bool {
+        let url = URL(fileURLWithPath: filename)
+        application(sender, open: [url])
+        return true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -172,8 +189,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        // Reuse an untouched launcher/welcome window; otherwise open in a dedicated new window
-        if let reusable = activeWindowController, reusable.store.isUntouchedLauncherOrGuide {
+        // Reuse any untouched launcher/welcome window; otherwise open in a dedicated new window
+        let reusable = (activeWindowController?.store.isUntouchedLauncherOrGuide == true ? activeWindowController : nil)
+            ?? windowControllers.first(where: { $0.store.isUntouchedLauncherOrGuide })
+        if let reusable = reusable {
             reusable.store.openURL(url)
             reusable.window?.makeKeyAndOrderFront(nil)
         } else {
