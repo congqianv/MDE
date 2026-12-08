@@ -231,6 +231,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = createWindow(initialKind: .blankDocument, cascadeFrom: activeWindowController?.window)
     }
 
+    @objc private func actionNewJSONDocument() {
+        _ = createWindow(initialKind: .blankJSON, cascadeFrom: activeWindowController?.window)
+    }
+
     @objc private func actionToggleRecentPopover() {
         if let store = activeStore {
             store.toggleRecentPopover()
@@ -254,7 +258,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func actionExportPDF() { activeStore?.requestExportPDF() }
     @objc private func actionConvertPDFToMarkdown() { activeStore?.convertPDFToMarkdownInNewWindow() }
     @objc private func actionExportPDFToMarkdown() { activeStore?.exportPDFToMarkdownFile() }
-    @objc private func actionFindInDocument() { activeStore?.togglePDFSearch() }
+    @objc private func actionFindInDocument() {
+        guard let store = activeStore else { return }
+        if store.isShowingPDF {
+            store.togglePDFSearch()
+        } else if store.isShowingJSON {
+            store.toggleJSONSearch()
+        }
+    }
+
+    @objc private func actionFormatJSON() { activeStore?.formatJSON() }
+    @objc private func actionMinifyJSON() { activeStore?.minifyJSON() }
     @objc private func actionZoomIn() { activeStore?.pdfZoomIn() }
     @objc private func actionZoomOut() { activeStore?.pdfZoomOut() }
     @objc private func actionZoomReset() { activeStore?.pdfZoomReset() }
@@ -317,8 +331,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func actionToggleReadEdit() { activeStore?.toggleReadEdit() }
-    @objc private func actionModeRead() { activeStore?.mode = .read }
-    @objc private func actionModeWysiwyg() { activeStore?.mode = .wysiwyg }
+    @objc private func actionModeRead() {
+        guard let store = activeStore else { return }
+        if store.isShowingJSON {
+            store.jsonMode = .tree
+        } else {
+            store.mode = .read
+        }
+    }
+    @objc private func actionModeWysiwyg() {
+        guard let store = activeStore else { return }
+        if store.isShowingJSON {
+            store.jsonMode = .code
+        } else {
+            store.mode = .wysiwyg
+        }
+    }
     @objc private func actionModeSplit() { activeStore?.mode = .split }
     @objc private func actionToggleTheme() { activeStore?.toggleTheme() }
     @objc private func actionToggleSidebar() { activeStore?.toggleSidebar() }
@@ -357,6 +385,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fileMenuItem.submenu = fileMenu
 
         fileMenu.addItem(withTitle: "新建文档", action: #selector(actionNewDocument), keyEquivalent: "n")
+        let newJSON = fileMenu.addItem(withTitle: "新建 JSON 文档", action: #selector(actionNewJSONDocument), keyEquivalent: "N")
+        newJSON.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(withTitle: "打开文件…", action: #selector(actionOpenFile), keyEquivalent: "o")
         let openFolder = fileMenu.addItem(withTitle: "打开文件夹…", action: #selector(actionOpenFolder), keyEquivalent: "O")
         openFolder.keyEquivalentModifierMask = [.command, .shift]
@@ -391,6 +421,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "查找…", action: #selector(actionFindInDocument), keyEquivalent: "f")
+        let fmtJSON = editMenu.addItem(withTitle: "格式化 JSON", action: #selector(actionFormatJSON), keyEquivalent: "F")
+        fmtJSON.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(withTitle: "压缩 JSON", action: #selector(actionMinifyJSON), keyEquivalent: "")
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "加粗", action: #selector(actionFormatBold), keyEquivalent: "b")
         editMenu.addItem(withTitle: "斜体", action: #selector(actionFormatItalic), keyEquivalent: "i")

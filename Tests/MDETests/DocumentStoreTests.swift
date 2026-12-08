@@ -160,5 +160,23 @@ final class DocumentStoreTests: XCTestCase {
         XCTAssertTrue(converted.isDirty)
         XCTAssertFalse(converted.isShowingPDF)
     }
+
+    @MainActor
+    func testJSONDocumentSupportAndModeToggle() {
+        XCTAssertTrue(DocumentStore.isJSONFile(URL(fileURLWithPath: "/tmp/config.json")))
+        XCTAssertTrue(DocumentStore.isJSONFile(URL(fileURLWithPath: "/tmp/settings.jsonc")))
+        XCTAssertTrue(DocumentStore.isSupportedDocumentFile(URL(fileURLWithPath: "/tmp/config.json")))
+
+        let jsonStore = DocumentStore(initialKind: .blankJSON)
+        XCTAssertTrue(jsonStore.isShowingJSON)
+        XCTAssertEqual(jsonStore.jsonMode, .code)
+        XCTAssertEqual(jsonStore.displayTitle, "未命名.json")
+        jsonStore.toggleReadEdit()
+        XCTAssertEqual(jsonStore.jsonMode, .tree)
+
+        let html = JSONHTMLBuilder.buildHTML(initialTheme: .dark, initialMode: .code)
+        XCTAssertTrue(html.contains("line-height: 1.52"))
+        XCTAssertTrue(html.contains("class=\"ig\""))
+    }
 }
 #endif

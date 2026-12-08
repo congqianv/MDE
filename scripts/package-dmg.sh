@@ -123,6 +123,24 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
         <string>com.adobe.pdf</string>
       </array>
     </dict>
+    <dict>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>json</string>
+        <string>jsonc</string>
+      </array>
+      <key>CFBundleTypeName</key>
+      <string>JSON Document</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.json</string>
+        <string>public.plain-text</string>
+      </array>
+    </dict>
   </array>
 </dict>
 </plist>

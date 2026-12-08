@@ -54,7 +54,7 @@ struct RecentFilesHomeView: View {
                         Text("MDE")
                             .font(.system(size: 24, weight: .semibold))
                             .foregroundColor(primaryFg)
-                        Text("选择最近打开的 Markdown / PDF 文档，或新建空白窗口开始写作")
+                        Text("选择最近打开的 Markdown / PDF / JSON 文档，或新建空白窗口开始写作")
                             .font(.system(size: 12.5))
                             .foregroundColor(mutedFg)
                     }
@@ -178,7 +178,7 @@ struct RecentFilesHomeView: View {
             Text(query.isEmpty ? "暂无最近打开的文件" : "未找到匹配的最近文件")
                 .font(.system(size: 13.5, weight: .medium))
                 .foregroundColor(primaryFg.opacity(0.85))
-            Text(query.isEmpty ? "拖拽 .md 或 .pdf 文件到窗口，或点击下方按钮开始使用" : "试试更换关键词")
+            Text(query.isEmpty ? "拖拽 .md / .pdf / .json 文件到窗口，或点击下方按钮开始使用" : "试试更换关键词")
                 .font(.system(size: 12))
                 .foregroundColor(mutedFg)
             if query.isEmpty {
@@ -218,8 +218,12 @@ struct RecentFilesHomeView: View {
         let isHovered = (hoveredPath == item.path)
         let exists = item.existsOnDisk
 
+        let lowerPath = item.path.lowercased()
+        let rowIcon = (lowerPath.hasSuffix(".json") || lowerPath.hasSuffix(".jsonc"))
+            ? "curlybraces"
+            : (lowerPath.hasSuffix(".pdf") ? "doc.richtext" : "doc.text")
         return HStack(spacing: 10) {
-            Image(systemName: item.path.lowercased().hasSuffix(".pdf") ? "doc.richtext" : "doc.text")
+            Image(systemName: rowIcon)
                 .font(.system(size: 13))
                 .foregroundColor(exists ? accentCol.opacity(0.9) : mutedFg.opacity(0.5))
                 .frame(width: 20)
@@ -479,8 +483,12 @@ struct RecentFilesFloatingOverlay: View {
 
     private func floatingRow(item: RecentFileItem, isSelected: Bool) -> some View {
         let exists = item.existsOnDisk
+        let lowerPath = item.path.lowercased()
+        let rowIcon = (lowerPath.hasSuffix(".json") || lowerPath.hasSuffix(".jsonc"))
+            ? "curlybraces"
+            : (lowerPath.hasSuffix(".pdf") ? "doc.richtext" : "doc.text")
         return HStack(spacing: 10) {
-            Image(systemName: item.path.lowercased().hasSuffix(".pdf") ? "doc.richtext" : "doc.text")
+            Image(systemName: rowIcon)
                 .font(.system(size: 12.5))
                 .foregroundColor(exists ? accentCol : mutedFg.opacity(0.5))
                 .frame(width: 18)

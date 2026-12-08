@@ -75,6 +75,26 @@ public struct FileNode: Identifiable, Equatable {
     public let children: [FileNode]
 }
 
+public enum JSONViewMode: String, CaseIterable {
+    case tree
+    case code
+
+    public var label: String {
+        switch self {
+        case .tree: return "树形"
+        case .code: return "源码"
+        }
+    }
+}
+
+public struct JSONOutlineItem: Identifiable, Equatable {
+    public let id: String
+    public let path: String
+    public let label: String
+    public let meta: String
+    public let level: Int
+}
+
 public struct PDFOutlineNode: Identifiable, Equatable {
     public let id: String
     public let title: String
@@ -92,6 +112,7 @@ public enum FormattingCommand: String {
 public enum InitialWindowKind {
     case recentHome
     case blankDocument
+    case blankJSON
     case welcomeGuide
     case convertedMarkdown(content: String, suggestedFilename: String)
 }
@@ -153,6 +174,22 @@ public final class DocumentStore: ObservableObject {
         pdfDocument != nil && !isShowingRecentHome
     }
 
+    // JSON Preview & Editor state
+    @Published public private(set) var isShowingJSON: Bool = false
+    @Published public var jsonMode: JSONViewMode = .tree
+    @Published public private(set) var jsonIsValid: Bool = true
+    @Published public private(set) var jsonErrorLine: Int = 0
+    @Published public private(set) var jsonErrorMessage: String = ""
+    @Published public private(set) var jsonOutlineItems: [JSONOutlineItem] = []
+    @Published public var isJSONSearchVisible: Bool = false
+    @Published public var jsonSearchQuery: String = "" {
+        didSet {
+            onJSONSearchUpdated?(jsonSearchQuery)
+        }
+    }
+    @Published public var jsonSearchMatchCount: Int = 0
+    @Published public var jsonSearchCurrentIndex: Int = 0
+
     /// Revision counter incremented only when Swift loads/replaces external content (open/new),
     /// preventing feedback loops while typing inside the WebView.
     @Published public private(set) var externalContentRevision: Int = 0
@@ -177,6 +214,15 @@ public final class DocumentStore: ObservableObject {
     public var onPDFGoToPage: ((Int) -> Void)?
     public var onPDFSearchUpdated: ((String) -> Void)?
     public var onPDFSearchStep: ((Int) -> Void)?
+
+    // JSONWebCanvas control callbacks
+    public var onJSONFormatRequested: (() -> Void)?
+    public var onJSONMinifyRequested: (() -> Void)?
+    public var onJSONExpandAllRequested: (() -> Void)?
+    public var onJSONCollapseAllRequested: (() -> Void)?
+    public var onJSONSearchUpdated: ((String) -> Void)?
+    public var onJSONSearchStep: ((Int) -> Void)?
+    public var onJSONScrollToPath: ((String) -> Void)?
 
     public let pendingAssetsDirectory: URL
 
@@ -253,9 +299,22 @@ public final class DocumentStore: ObservableObject {
         case .blankDocument:
             self.isShowingRecentHome = false
             self.isShowingWelcomeGuide = false
+            self.isShowingJSON = false
             self.mode = .wysiwyg
             self.markdownText = ""
             self.savedBaselineText = ""
+            self.outlineItems = []
+            self.wordCount = 0
+
+        case .blankJSON:
+            let starter = "{\n  \n}"
+            self.isShowingRecentHome = false
+            self.isShowingWelcomeGuide = false
+            self.isShowingJSON = true
+            self.jsonMode = .code
+            self.suggestedUntitledFilename = "未命名.json"
+            self.markdownText = starter
+            self.savedBaselineText = starter
             self.outlineItems = []
             self.wordCount = 0
 
@@ -300,7 +359,65 @@ public final class DocumentStore: ObservableObject {
     }
 
     public func toggleReadEdit() {
+        if isShowingJSON {
+            jsonMode = (jsonMode == .tree) ? .code : .tree
+            return
+        }
         mode = (mode == .read) ? .wysiwyg : .read
+    }
+
+    // MARK: - JSON Actions
+
+    public func updateJSONFromEditor(_ newText: String) {
+        guard newText != markdownText else { return }
+        markdownText = newText
+        refreshDirtyFlag()
+    }
+
+    public func updateJSONValidation(isValid: Bool, errorLine: Int, errorMessage: String) {
+        jsonIsValid = isValid
+        jsonErrorLine = errorLine
+        jsonErrorMessage = errorMessage
+    }
+
+    public func updateJSONOutline(_ items: [JSONOutlineItem]) {
+        jsonOutlineItems = items
+    }
+
+    public func formatJSON() {
+        guard isShowingJSON else { return }
+        onJSONFormatRequested?()
+    }
+
+    public func minifyJSON() {
+        guard isShowingJSON else { return }
+        onJSONMinifyRequested?()
+    }
+
+    public func expandAllJSON() {
+        guard isShowingJSON else { return }
+        onJSONExpandAllRequested?()
+    }
+
+    public func collapseAllJSON() {
+        guard isShowingJSON else { return }
+        onJSONCollapseAllRequested?()
+    }
+
+    public func toggleJSONSearch() {
+        guard isShowingJSON else { return }
+        isJSONSearchVisible.toggle()
+        if !isJSONSearchVisible {
+            jsonSearchQuery = ""
+        }
+    }
+
+    public func stepJSONSearch(delta: Int) {
+        onJSONSearchStep?(delta)
+    }
+
+    public func scrollToJSONPath(_ path: String) {
+        onJSONScrollToPath?(path)
     }
 
     public func toggleSidebar() {
@@ -350,6 +467,9 @@ public final class DocumentStore: ObservableObject {
         pdfOutlineItems = []
         pdfPageCount = 0
         isPDFSearchVisible = false
+        isShowingJSON = false
+        isJSONSearchVisible = false
+        jsonOutlineItems = []
         suggestedUntitledFilename = nil
         isShowingRecentHome = false
         isShowingWelcomeGuide = true
@@ -649,6 +769,9 @@ public final class DocumentStore: ObservableObject {
         pdfOutlineItems = []
         pdfPageCount = 0
         isPDFSearchVisible = false
+        isShowingJSON = false
+        isJSONSearchVisible = false
+        jsonOutlineItems = []
         if fileURL != nil {
             suggestedUntitledFilename = nil
         }
@@ -764,6 +887,9 @@ public final class DocumentStore: ObservableObject {
             pdfCurrentPageIndex = 0
             isPDFSearchVisible = false
             pdfSearchQuery = ""
+            isShowingJSON = false
+            isJSONSearchVisible = false
+            jsonOutlineItems = []
             suggestedUntitledFilename = nil
             currentFileURL = url
             isShowingRecentHome = false
@@ -773,6 +899,46 @@ public final class DocumentStore: ObservableObject {
             onTitleChanged?(displayTitle)
             RecentFilesStore.shared.record(url)
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
+            return
+        }
+
+        if Self.isJSONFile(url) {
+            do {
+                let data = try Data(contentsOf: url)
+                let content = String(data: data, encoding: .utf8)
+                    ?? String(data: data, encoding: .utf16)
+                    ?? String(decoding: data, as: UTF8.self)
+
+                pdfDocument = nil
+                pdfOutlineItems = []
+                pdfPageCount = 0
+                isPDFSearchVisible = false
+                isShowingJSON = true
+                jsonMode = .tree
+                isJSONSearchVisible = false
+                jsonSearchQuery = ""
+                suggestedUntitledFilename = nil
+                currentFileURL = url
+                isShowingRecentHome = false
+                isShowingWelcomeGuide = false
+                isRecentPopoverVisible = false
+                markdownText = content
+                savedBaselineText = content
+                outlineItems = []
+                wordCount = 0
+                refreshDirtyFlag()
+                onTitleChanged?(displayTitle)
+                externalContentRevision &+= 1
+                RecentFilesStore.shared.record(url)
+                NSDocumentController.shared.noteNewRecentDocumentURL(url)
+
+                let parentDir = url.deletingLastPathComponent()
+                if workspaceFolderURL == nil || !url.path.hasPrefix(workspaceFolderURL!.path) {
+                    loadWorkspaceFolder(parentDir, revealSidebar: false)
+                }
+            } catch {
+                presentErrorAlert(title: "无法读取 JSON 文件", message: error.localizedDescription)
+            }
             return
         }
 
@@ -820,8 +986,13 @@ public final class DocumentStore: ObservableObject {
             return true
         }
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
-        panel.nameFieldStringValue = currentFileURL?.lastPathComponent ?? suggestedUntitledFilename ?? "未命名.md"
+        if isShowingJSON {
+            panel.allowedContentTypes = [.json, .plainText]
+            panel.nameFieldStringValue = currentFileURL?.lastPathComponent ?? suggestedUntitledFilename ?? "未命名.json"
+        } else {
+            panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+            panel.nameFieldStringValue = currentFileURL?.lastPathComponent ?? suggestedUntitledFilename ?? "未命名.md"
+        }
         panel.canCreateDirectories = true
         panel.prompt = "保存"
         guard panel.runModal() == .OK, let targetURL = panel.url else {
@@ -831,8 +1002,19 @@ public final class DocumentStore: ObservableObject {
     }
 
     private func writeCurrentContent(to url: URL) -> Bool {
+        if isShowingJSON && !jsonIsValid {
+            let alert = NSAlert()
+            alert.messageText = "JSON 存在语法错误（第 \(jsonErrorLine) 行）"
+            alert.informativeText = "\(jsonErrorMessage)\n\n是否仍按当前纯文本保存？"
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "仍然保存")
+            alert.addButton(withTitle: "取消")
+            guard alert.runModal() == .alertFirstButtonReturn else {
+                return false
+            }
+        }
         do {
-            let finalMarkdown = Self.materializePendingImages(
+            let finalMarkdown = isShowingJSON ? markdownText : Self.materializePendingImages(
                 in: markdownText,
                 pendingDirectory: pendingAssetsDirectory,
                 targetDocumentURL: url
@@ -844,11 +1026,13 @@ public final class DocumentStore: ObservableObject {
             isShowingWelcomeGuide = false
             markdownText = finalMarkdown
             savedBaselineText = finalMarkdown
-            outlineItems = Self.extractOutline(from: finalMarkdown)
-            wordCount = Self.computeWordCount(for: finalMarkdown)
+            if !isShowingJSON {
+                outlineItems = Self.extractOutline(from: finalMarkdown)
+                wordCount = Self.computeWordCount(for: finalMarkdown)
+            }
             refreshDirtyFlag()
             onTitleChanged?(displayTitle)
-            if contentChangedDuringSave || dirChanged {
+            if !isShowingJSON && (contentChangedDuringSave || dirChanged) {
                 onBaseDirUpdatedAfterSave?(url.deletingLastPathComponent().path, finalMarkdown)
             }
             RecentFilesStore.shared.record(url)
@@ -874,11 +1058,14 @@ public final class DocumentStore: ObservableObject {
     }
 
     private static func allowedMarkdownUTTypes() -> [UTType] {
-        var types: [UTType] = [.pdf, .plainText]
+        var types: [UTType] = [.json, .pdf, .plainText]
         for ext in markdownExtensions {
             if let t = UTType(filenameExtension: ext), !types.contains(t) {
                 types.insert(t, at: 0)
             }
+        }
+        if let jsonc = UTType(filenameExtension: "jsonc"), !types.contains(jsonc) {
+            types.append(jsonc)
         }
         return types
     }
@@ -889,9 +1076,14 @@ public final class DocumentStore: ObservableObject {
         markdownExtensions.contains(url.pathExtension.lowercased())
     }
 
+    public nonisolated static func isJSONFile(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        return ext == "json" || ext == "jsonc"
+    }
+
     public nonisolated static func isSupportedDocumentFile(_ url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
-        return markdownExtensions.contains(ext) || ext == "pdf"
+        return markdownExtensions.contains(ext) || ext == "pdf" || ext == "json" || ext == "jsonc"
     }
 
     public nonisolated static func extractOutline(from markdown: String) -> [OutlineItem] {

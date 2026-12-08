@@ -7,6 +7,7 @@ struct RootContentView: View {
     @ObservedObject var recentFiles: RecentFilesStore
     @State private var isDropTargeted: Bool = false
     @FocusState private var isPDFSearchFocused: Bool
+    @FocusState private var isJSONSearchFocused: Bool
 
     private var isDark: Bool { store.theme.isDark }
 
@@ -48,10 +49,14 @@ struct RootContentView: View {
             || updater.shouldShowTitleIndicator
             || store.isShowingRecentHome
             || store.isConvertingPDF
+            || (store.isShowingJSON && !store.jsonIsValid)
     }
 
     private var showRightControls: Bool {
-        store.isHoveringTopZone || store.isRecentPopoverVisible || store.isPDFSearchVisible
+        store.isHoveringTopZone
+            || store.isRecentPopoverVisible
+            || store.isPDFSearchVisible
+            || store.isJSONSearchVisible
     }
 
     var body: some View {
@@ -60,6 +65,9 @@ struct RootContentView: View {
                 if store.isSidebarVisible && !store.isShowingRecentHome {
                     if store.isShowingPDF {
                         PDFSidebarView(store: store)
+                            .transition(.move(edge: .leading))
+                    } else if store.isShowingJSON {
+                        JSONSidebarView(store: store)
                             .transition(.move(edge: .leading))
                     } else {
                         SidebarDrawerView(store: store)
@@ -75,6 +83,10 @@ struct RootContentView: View {
                         PDFReaderCanvas(store: store)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .padding(.top, store.titlebarHeight)
+                    } else if store.isShowingJSON {
+                        JSONWebCanvas(store: store)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(.top, store.titlebarHeight)
                     } else {
                         MarkdownWebCanvas(store: store)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -85,6 +97,9 @@ struct RootContentView: View {
 
                     if store.isShowingPDF && store.isPDFSearchVisible {
                         pdfSearchFloatingBar
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    } else if store.isShowingJSON && store.isJSONSearchVisible {
+                        jsonSearchFloatingBar
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 }
@@ -103,6 +118,7 @@ struct RootContentView: View {
         .ignoresSafeArea(.container, edges: .top)
         .animation(.easeOut(duration: 0.14), value: store.isRecentPopoverVisible)
         .animation(.easeOut(duration: 0.14), value: store.isPDFSearchVisible)
+        .animation(.easeOut(duration: 0.14), value: store.isJSONSearchVisible)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDroppedProviders(providers)
         }
@@ -123,6 +139,40 @@ struct RootContentView: View {
                         Text("第 \(store.pdfCurrentPageIndex + 1)/\(store.pdfPageCount) 页")
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundColor(mutedFg.opacity(0.8))
+                    } else if store.isShowingJSON {
+                        if store.isDirty {
+                            Circle()
+                                .fill(accentCol)
+                                .frame(width: 6, height: 6)
+                                .help("有未保存的更改 (⌘S 保存)")
+                        }
+                        if store.jsonIsValid {
+                            Text("✓ JSON")
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundColor(isDark ? Color(red: 0.29, green: 0.87, blue: 0.50) : Color(red: 0.10, green: 0.50, blue: 0.22))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(isDark ? Color.green.opacity(0.14) : Color.green.opacity(0.10))
+                                )
+                        } else {
+                            Button {
+                                store.jsonMode = .code
+                            } label: {
+                                Text("✕ 第 \(store.jsonErrorLine) 行语法错误")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundColor(isDark ? Color(red: 1.0, green: 0.48, blue: 0.45) : Color(red: 0.81, green: 0.13, blue: 0.18))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(Color.red.opacity(isDark ? 0.18 : 0.11))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .help(store.jsonErrorMessage)
+                        }
                     } else if store.isDirty {
                         Circle()
                             .fill(accentCol)
@@ -162,6 +212,8 @@ struct RootContentView: View {
             HStack(alignment: .center, spacing: 5) {
                 if store.isShowingPDF {
                     pdfHeaderControls
+                } else if store.isShowingJSON {
+                    jsonHeaderControls
                 } else {
                     markdownHeaderControls
                 }
@@ -278,6 +330,116 @@ struct RootContentView: View {
             systemName: "plus",
             isActive: false,
             help: "新建 Markdown 窗口 (⌘N)"
+        ) {
+            store.requestNewWindow()
+        }
+    }
+
+    @ViewBuilder
+    private var jsonHeaderControls: some View {
+        Button {
+            store.formatJSON()
+        } label: {
+            Text("美化")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(primaryFg)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(controlGroupBg)
+                )
+        }
+        .buttonStyle(.plain)
+        .help("2 空格格式化缩进 (⌘⇧F)")
+
+        Button {
+            store.minifyJSON()
+        } label: {
+            Text("压缩")
+                .font(.system(size: 11))
+                .foregroundColor(mutedFg)
+                .padding(.horizontal, 7)
+                .frame(height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(controlGroupBg)
+                )
+        }
+        .buttonStyle(.plain)
+        .help("压缩为单行 JSON")
+
+        if store.jsonMode == .tree {
+            headerIconButton(
+                systemName: "arrow.up.left.and.arrow.down.right",
+                isActive: false,
+                help: "展开全部节点"
+            ) {
+                store.expandAllJSON()
+            }
+
+            headerIconButton(
+                systemName: "arrow.down.right.and.arrow.up.left",
+                isActive: false,
+                help: "折叠子节点"
+            ) {
+                store.collapseAllJSON()
+            }
+        }
+
+        headerIconButton(
+            systemName: "magnifyingglass",
+            isActive: store.isJSONSearchVisible,
+            help: "查找键或值 (⌘F)"
+        ) {
+            store.toggleJSONSearch()
+        }
+
+        // Mode Pill: 树形 | 源码
+        HStack(spacing: 2) {
+            ForEach(JSONViewMode.allCases, id: \.self) { item in
+                let active = (store.jsonMode == item)
+                Button {
+                    store.jsonMode = item
+                } label: {
+                    Text(item.label)
+                        .font(.system(size: 11, weight: active ? .medium : .regular))
+                        .foregroundColor(active ? primaryFg : mutedFg)
+                        .padding(.horizontal, 8)
+                        .frame(height: 18)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .fill(active ? controlActiveBg : Color.clear)
+                                .shadow(
+                                    color: (!isDark && active) ? Color.black.opacity(0.06) : .clear,
+                                    radius: 1,
+                                    x: 0,
+                                    y: 1
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .frame(height: 22)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(controlGroupBg)
+        )
+
+        headerIconButton(
+            systemName: "clock.arrow.circlepath",
+            isActive: store.isRecentPopoverVisible,
+            help: "最近打开 (⌘⇧R)"
+        ) {
+            store.toggleRecentPopover()
+        }
+
+        headerIconButton(
+            systemName: "plus",
+            isActive: false,
+            help: "新建窗口文档 (⌘N)"
         ) {
             store.requestNewWindow()
         }
@@ -419,6 +581,83 @@ struct RootContentView: View {
         .onAppear {
             DispatchQueue.main.async {
                 isPDFSearchFocused = true
+            }
+        }
+    }
+
+    private var jsonSearchFloatingBar: some View {
+        HStack {
+            Spacer()
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundColor(mutedFg)
+
+                TextField("查找 JSON 键或值…", text: $store.jsonSearchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundColor(primaryFg)
+                    .frame(width: 170)
+                    .focused($isJSONSearchFocused)
+                    .onSubmit {
+                        store.stepJSONSearch(delta: 1)
+                    }
+
+                if !store.jsonSearchQuery.isEmpty {
+                    Text(store.jsonSearchMatchCount > 0 ? "\(store.jsonSearchCurrentIndex)/\(store.jsonSearchMatchCount)" : "0/0")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(mutedFg)
+                }
+
+                Button {
+                    store.stepJSONSearch(delta: -1)
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(primaryFg)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .disabled(store.jsonSearchMatchCount == 0)
+
+                Button {
+                    store.stepJSONSearch(delta: 1)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(primaryFg)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .disabled(store.jsonSearchMatchCount == 0)
+
+                Button {
+                    store.toggleJSONSearch()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(mutedFg)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isDark ? Color(red: 0x20 / 255.0, green: 0x20 / 255.0, blue: 0x20 / 255.0) : Color.white)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.12), radius: 10, x: 0, y: 4)
+            .padding(.top, store.titlebarHeight + 8)
+            .padding(.trailing, 14)
+        }
+        .onAppear {
+            DispatchQueue.main.async {
+                isJSONSearchFocused = true
             }
         }
     }
